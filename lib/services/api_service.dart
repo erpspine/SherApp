@@ -672,6 +672,7 @@ class ApiService {
   static Future<List<dynamic>> _fetchDriverTripsWithFallback(
     int driverId,
   ) async {
+    final assignments = <dynamic>[];
     final paths = <String>[
       '/drivers/$driverId/trips',
       '/users/$driverId/trips',
@@ -680,22 +681,60 @@ class ApiService {
     for (final path in paths) {
       try {
         final list = await fetchList(path);
-        if (list.isNotEmpty) return list;
+        if (list.isNotEmpty) {
+          assignments.addAll(list);
+          break;
+        }
       } catch (_) {}
     }
 
     // SafariAllocationController::index returns all allocations (or already
     // filtered for Driver role). For non-driver users, filter client-side.
     try {
-      final allocations = await fetchList('/safari-allocations');
-      return allocations.where((a) {
-        if (a is! Map) return false;
-        final raw = a['driverId'] ?? a['driver_id'] ?? a['driver']?['id'];
-        final id = raw is int ? raw : int.tryParse(raw?.toString() ?? '');
-        return id == driverId;
-      }).toList();
+      if (assignments.isEmpty) {
+        final allocations = await fetchList('/safari-allocations');
+        assignments.addAll(
+          allocations.where((a) {
+            if (a is! Map) return false;
+            final raw = a['driverId'] ?? a['driver_id'] ?? a['driver']?['id'];
+            final id = raw is int ? raw : int.tryParse(raw?.toString() ?? '');
+            return id == driverId;
+          }),
+        );
+      }
+    } catch (_) {}
+
+    try {
+      final leases = await fetchList('/lease-allocations');
+      assignments.addAll(
+        leases.where((a) {
+          if (a is! Map) return false;
+          final raw = a['driverId'] ?? a['driver_id'] ?? a['driver']?['id'];
+          final id = raw is int ? raw : int.tryParse(raw?.toString() ?? '');
+          return id == driverId;
+        }),
+      );
+    } catch (_) {}
+
+    return assignments;
+  }
+
+  static Future<List<dynamic>> fetchAllDriverAssignments() async {
+    final assignments = <dynamic>[];
+    try {
+      assignments.addAll(await fetchList('/safari-allocations'));
+    } catch (_) {}
+    try {
+      assignments.addAll(await fetchList('/lease-allocations'));
+    } catch (_) {}
+    return assignments;
+  }
+
+  static Future<List<dynamic>> fetchAccessibleLeaseAllocations() async {
+    try {
+      return await fetchList('/lease-allocations?compact=1');
     } catch (_) {
-      return <dynamic>[];
+      return fetchList('/my-lease-allocations?compact=1');
     }
   }
 

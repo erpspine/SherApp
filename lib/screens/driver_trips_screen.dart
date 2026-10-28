@@ -198,7 +198,7 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> {
       // `fetchDriverTrips(id)` is only reachable when an admin viewer is
       // browsing a specific driver. Drivers never see other vehicles.
       final data = widget.viewAllTrips
-          ? await ApiService.fetchList('/safari-allocations')
+          ? await ApiService.fetchAllDriverAssignments()
           : widget.useCurrentAssignments
           ? await ApiService.fetchMyAssignedTrips()
           : id != null

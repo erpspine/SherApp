@@ -89,19 +89,34 @@ class VehicleChecklist {
     this.imagePaths = const [],
   });
 
-  Map<String, dynamic> toJson() => {
-    'type': type,
-    'checklistType': type,
-    'lead': lead,
-    'vehicle': vehicle,
-    'odometer': odometer,
-    'odometer_reading': odometer,
-    if (type == kPreDepartureChecklistType) 'odometer_out': odometer,
-    if (type == kPostDepartureChecklistType) 'odometer_in': odometer,
-    'parkingLocation': parkingLocation,
-    'parking_location': parkingLocation,
-    'items': items.map((item) => item.toJson()).toList(),
-    'remarks': remarks,
-    'images': [],
-  };
+  Map<String, dynamic> toJson() {
+    final leaseAllocationId =
+        lead['leaseAllocationId'] ?? lead['lease_allocation_id'];
+    final leadId = lead['id'] ?? lead['lead_id'];
+    final vehicleId =
+        vehicle['id'] ?? vehicle['vehicle_id'] ?? vehicle['vehicleId'];
+
+    // The inspection endpoint only needs the related IDs. Picker records can
+    // contain allocations, quotations, itinerary data and another copy of the
+    // lead; sending all of that made saves unnecessarily large and fragile.
+    final leadPayload = <String, dynamic>{
+      'id': leaseAllocationId == null ? leadId : null,
+    };
+    return {
+      'type': type,
+      'checklistType': type,
+      'lead': leadPayload,
+      if (leaseAllocationId != null) 'leaseAllocationId': leaseAllocationId,
+      'vehicle': {'id': vehicleId},
+      'odometer': odometer,
+      'odometer_reading': odometer,
+      if (type == kPreDepartureChecklistType) 'odometer_out': odometer,
+      if (type == kPostDepartureChecklistType) 'odometer_in': odometer,
+      'parkingLocation': parkingLocation,
+      'parking_location': parkingLocation,
+      'items': items.map((item) => item.toJson()).toList(),
+      'remarks': remarks,
+      'images': [],
+    };
+  }
 }

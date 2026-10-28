@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../config/app_config.dart';
@@ -1497,7 +1498,6 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     _loadLeads();
     _loadExistingInspections();
     _loadChecklistDefinitions();
-    _loadAllocations();
   }
 
   Future<void> _loadImageHeaders() async {
@@ -1620,23 +1620,87 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   Future<void> _loadLeads() async {
     try {
       final results = await Future.wait([
-        ApiService.fetchList('/leads'),
-        ApiService.fetchList('/quotations').catchError((_) => <dynamic>[]),
+        ApiService.fetchList(
+          '/safari-allocations?compact=1',
+        ).catchError((_) => <dynamic>[]),
+        ApiService.fetchAccessibleLeaseAllocations().catchError(
+          (_) => <dynamic>[],
+        ),
       ]);
 
-      final data = results[0];
-      final quotationsData = results[1];
-
-      // Build group name map from quotations (latest per lead)
+      final data = <dynamic>[];
       final groupMap = <String, String>{};
-      for (final raw in quotationsData) {
+      final seenLeadIds = <String>{};
+      final leadsById = <String, Map<String, dynamic>>{};
+      final vehiclesById = <int, Map<String, dynamic>>{};
+      final safariAllocations = results[0];
+      final leaseAllocations = results[1];
+
+      // Allocation responses already contain the lead, group, and assigned
+      // vehicle. Building the picker from them avoids downloading the entire
+      // leads and quotations tables just to discard unassigned records.
+      for (final raw in safariAllocations) {
         if (raw is! Map) continue;
-        final q = Map<String, dynamic>.from(raw);
-        final leadId = (q['lead_id'] ?? q['leadId'] ?? '').toString();
-        final groupName = (q['group_name'] ?? q['groupName'] ?? '').toString();
-        if (leadId.isEmpty || groupName.isEmpty) continue;
-        // Keep any non-empty group name; last write wins (sorted by server)
-        groupMap[leadId] = groupName;
+        final allocation = Map<String, dynamic>.from(raw);
+        final rawLead = allocation['lead'];
+        if (rawLead is! Map) continue;
+        final lead = Map<String, dynamic>.from(rawLead);
+        final leadId = (lead['id'] ?? lead['lead_id'] ?? '').toString();
+        if (leadId.isEmpty) continue;
+
+        final vehicle = allocation['vehicle'];
+        if (vehicle is Map) {
+          final vehicleMap = Map<String, dynamic>.from(vehicle);
+          lead['vehicle'] = vehicleMap;
+          lead['vehicles'] = [vehicleMap];
+          final vehicleId = int.tryParse((vehicleMap['id'] ?? '').toString());
+          if (vehicleId != null) vehiclesById[vehicleId] = vehicleMap;
+        }
+        if (seenLeadIds.add(leadId)) {
+          lead['safari_allocations'] = [allocation];
+          data.add(lead);
+          leadsById[leadId] = lead;
+        } else {
+          final existing = leadsById[leadId]!;
+          final existingAllocations = existing['safari_allocations'];
+          if (existingAllocations is List) existingAllocations.add(allocation);
+          final existingVehicles = existing['vehicles'];
+          if (vehicle is Map && existingVehicles is List) {
+            existingVehicles.add(Map<String, dynamic>.from(vehicle));
+          }
+        }
+
+        final groupName = (lead['groupName'] ?? lead['group_name'] ?? '')
+            .toString();
+        if (groupName.isNotEmpty) groupMap[leadId] = groupName;
+      }
+
+      for (final raw in leaseAllocations) {
+        if (raw is! Map) continue;
+        final allocation = Map<String, dynamic>.from(raw);
+        final allocationId = allocation['id'];
+        final vehicle = allocation['vehicle'];
+        if (allocationId == null || vehicle is! Map) continue;
+        final contract = allocation['contract'];
+        final contractMap = contract is Map
+            ? Map<String, dynamic>.from(contract)
+            : <String, dynamic>{};
+        final vehicleMap = Map<String, dynamic>.from(vehicle);
+        final vehicleId = int.tryParse((vehicleMap['id'] ?? '').toString());
+        if (vehicleId != null) vehiclesById[vehicleId] = vehicleMap;
+        data.add(<String, dynamic>{
+          'id': 'lease:$allocationId',
+          'leaseAllocationId': allocationId,
+          'assignmentType': 'long_term_lease',
+          'clientCompany': contractMap['clientName'] ?? 'Long-Term Lease',
+          'bookingRef':
+              allocation['groupName'] ??
+              contractMap['groupName'] ??
+              'Lease #$allocationId',
+          'groupName': allocation['groupName'] ?? contractMap['groupName'],
+          'vehicles': [vehicleMap],
+          'vehicle': vehicleMap,
+        });
       }
 
       Map<String, dynamic>? matchedLead;
@@ -1657,6 +1721,8 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       if (mounted) {
         setState(() {
           _leads = data;
+          _allocations = [...safariAllocations, ...leaseAllocations];
+          _vehiclesById = vehiclesById;
           _groupNameByLeadId = groupMap;
           if (matchedLead != null) {
             _selectedLead = matchedLead;
@@ -1955,38 +2021,6 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     }
 
     return const [];
-  }
-
-  Future<void> _loadAllocations() async {
-    try {
-      final results = await Future.wait<dynamic>([
-        ApiService.fetchList(
-          '/safari-allocations',
-        ).catchError((_) => <dynamic>[]),
-        ApiService.fetchList('/vehicles').catchError((_) => <dynamic>[]),
-      ]);
-
-      if (!mounted) return;
-
-      final vehiclesById = <int, Map<String, dynamic>>{};
-      for (final raw in (results[1] as List).cast<dynamic>()) {
-        if (raw is! Map) continue;
-        final vehicle = Map<String, dynamic>.from(raw);
-        final vehicleId = int.tryParse((vehicle['id'] ?? '').toString());
-        if (vehicleId != null) {
-          vehiclesById[vehicleId] = vehicle;
-        }
-      }
-
-      setState(() {
-        _allocations = (results[0] as List).cast<dynamic>();
-        _vehiclesById = vehiclesById;
-      });
-
-      if (_selectedLead != null) {
-        _refreshLeadVehicles(preserveSelection: true);
-      }
-    } catch (_) {}
   }
 
   List<ChecklistItem> _buildItemsForType(
@@ -2880,21 +2914,43 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         inspectionId = widget.inspectionId!;
       } else {
         final result = await ApiService.createInspection(checklist.toJson());
-        final idVal = result['id'] ?? result['inspection']?['id'];
-        inspectionId = idVal is int ? idVal : int.parse('$idVal');
-      }
-
-      final uploadedDbPaths = <String>[];
-      for (final path in _imagePaths) {
-        final uploadResult = await ApiService.uploadInspectionImage(
-          inspectionId,
-          path,
-        );
-        final storedPath = _extractUploadedImagePath(uploadResult);
-        if (storedPath != null && storedPath.isNotEmpty) {
-          uploadedDbPaths.add(storedPath);
+        final idVal =
+            result['id'] ??
+            result['inspectionId'] ??
+            (result['inspection'] is Map
+                ? (result['inspection'] as Map)['id']
+                : null) ??
+            (result['data'] is Map ? (result['data'] as Map)['id'] : null);
+        inspectionId = idVal is int ? idVal : int.tryParse('$idVal') ?? 0;
+        if (inspectionId <= 0) {
+          throw const FormatException(
+            'The inspection was saved, but the server did not return its ID.',
+          );
         }
       }
+
+      // The inspection itself is already safely stored at this point. Upload
+      // photos concurrently so several camera images do not make the form
+      // appear frozen for a long time. A failed attachment must not turn a
+      // successfully-created inspection into a misleading save failure.
+      final uploadResults = await Future.wait(
+        _imagePaths.map((path) async {
+          try {
+            final result = await ApiService.uploadInspectionImage(
+              inspectionId,
+              path,
+            );
+            return _extractUploadedImagePath(result);
+          } catch (_) {
+            return null;
+          }
+        }),
+      );
+      final uploadedDbPaths = uploadResults
+          .whereType<String>()
+          .where((path) => path.isNotEmpty)
+          .toList();
+      final failedPhotoCount = _imagePaths.length - uploadedDbPaths.length;
 
       if (uploadedDbPaths.isNotEmpty) {
         checklist.imagePaths = uploadedDbPaths;
@@ -2904,10 +2960,15 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              _isEditMode
-                  ? 'Inspection updated successfully'
-                  : 'Inspection submitted successfully',
+              failedPhotoCount > 0
+                  ? 'Inspection saved. $failedPhotoCount photo${failedPhotoCount == 1 ? '' : 's'} could not be uploaded.'
+                  : (_isEditMode
+                        ? 'Inspection updated successfully'
+                        : 'Inspection submitted successfully'),
             ),
+            backgroundColor: failedPhotoCount > 0
+                ? const Color(0xFFD97706)
+                : null,
           ),
         );
         widget.onSubmit(checklist);
@@ -3344,9 +3405,14 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   void _showLeadSearchSheet() {
     final allLeads = _availableLeadOptions();
     final searchCtrl = TextEditingController();
-    var filtered = List<Map<String, dynamic>>.from(allLeads);
+    const resultLimit = 60;
+    final searchableLeads = allLeads
+        .map((lead) => (lead: lead, text: _leadLabel(lead).toLowerCase()))
+        .toList(growable: false);
+    var filtered = allLeads.take(resultLimit).toList();
+    Timer? debounce;
 
-    showModalBottomSheet<void>(
+    final sheet = showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -3354,13 +3420,20 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             void onSearch(String query) {
-              final q = query.toLowerCase();
-              setSheetState(() {
-                filtered = q.isEmpty
-                    ? List.from(allLeads)
-                    : allLeads.where((lead) {
-                        return _leadLabel(lead).toLowerCase().contains(q);
-                      }).toList();
+              debounce?.cancel();
+              debounce = Timer(const Duration(milliseconds: 250), () {
+                if (!ctx.mounted) return;
+                final q = query.trim().toLowerCase();
+                setSheetState(() {
+                  filtered =
+                      (q.isEmpty
+                              ? allLeads
+                              : searchableLeads
+                                    .where((entry) => entry.text.contains(q))
+                                    .map((entry) => entry.lead))
+                          .take(resultLimit)
+                          .toList();
+                });
               });
             }
 
@@ -3510,6 +3583,10 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         );
       },
     );
+    sheet.whenComplete(() {
+      debounce?.cancel();
+      searchCtrl.dispose();
+    });
   }
 
   Widget _buildLeadDropdown(ThemeData theme) {
