@@ -477,6 +477,31 @@ class ApiService {
     return downloadBytes('/inspections/$inspectionId/pdf');
   }
 
+  static Map<String, dynamic> _asMap(dynamic data) {
+    if (data is Map<String, dynamic>) return data;
+    if (data is Map) return Map<String, dynamic>.from(data);
+    return <String, dynamic>{};
+  }
+
+  /// The logged-in user's saved signature: `{name, signature, signatureUrl}`.
+  /// `signature` is null when none is saved.
+  static Future<Map<String, dynamic>> fetchMySignature() async {
+    return _asMap(await get('/me/signature'));
+  }
+
+  /// Saves the logged-in user's signature (PNG bytes, base64-encoded).
+  static Future<Map<String, dynamic>> saveMySignature(String pngBase64) async {
+    return _asMap(
+      await post('/me/signature', {
+        'signature': 'data:image/png;base64,$pngBase64',
+      }),
+    );
+  }
+
+  static Future<Map<String, dynamic>> deleteMySignature() async {
+    return _asMap(await delete('/me/signature'));
+  }
+
   static Future<List<dynamic>> fetchFuelRequisitions() async {
     return fetchList('/fuel-requisitions');
   }

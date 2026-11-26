@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../config/app_config.dart';
 import '../services/api_service.dart';
+import '../widgets/my_signature_card.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -725,6 +726,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
             ),
           ),
+          const SizedBox(height: 20),
+          const MySignatureCard(),
         ],
       ),
     );

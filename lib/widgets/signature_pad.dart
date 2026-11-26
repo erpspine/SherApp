@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../config/app_config.dart';
+
 /// One sampled point of a stroke. [width] already includes pen pressure.
 class SignaturePoint {
   final Offset offset;
@@ -290,4 +292,217 @@ class _SignaturePainter extends CustomPainter {
   // Strokes are mutated in place, so always repaint when notified.
   @override
   bool shouldRepaint(covariant _SignaturePainter oldDelegate) => true;
+}
+
+/// What [SignatureCaptureScreen] returns when the signer confirms.
+class SignatureCaptureResult {
+  const SignatureCaptureResult({required this.png, this.name});
+
+  final Uint8List png;
+
+  /// The typed signer name, when the screen asked for one.
+  final String? name;
+}
+
+/// Full-screen page for signing with the stylus. Pops with a
+/// [SignatureCaptureResult], or null if cancelled.
+class SignatureCaptureScreen extends StatefulWidget {
+  const SignatureCaptureScreen({
+    super.key,
+    required this.title,
+    this.statement,
+    this.nameLabel,
+    this.initialName,
+    this.confirmLabel = 'Confirm Signature',
+  });
+
+  final String title;
+  final String? statement;
+
+  /// When set, a required name field with this label is shown above the pad.
+  final String? nameLabel;
+  final String? initialName;
+  final String confirmLabel;
+
+  /// Pushes the screen and returns the result, or null if cancelled.
+  static Future<SignatureCaptureResult?> open(
+    BuildContext context, {
+    required String title,
+    String? statement,
+    String? nameLabel,
+    String? initialName,
+    String confirmLabel = 'Confirm Signature',
+  }) {
+    return Navigator.of(context).push<SignatureCaptureResult>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => SignatureCaptureScreen(
+          title: title,
+          statement: statement,
+          nameLabel: nameLabel,
+          initialName: initialName,
+          confirmLabel: confirmLabel,
+        ),
+      ),
+    );
+  }
+
+  @override
+  State<SignatureCaptureScreen> createState() => _SignatureCaptureScreenState();
+}
+
+class _SignatureCaptureScreenState extends State<SignatureCaptureScreen> {
+  final _controller = SignatureController();
+  late final TextEditingController _nameCtrl;
+  bool _saving = false;
+
+  bool get _needsName => widget.nameLabel != null;
+
+  bool get _canConfirm =>
+      !_saving &&
+      _controller.isNotEmpty &&
+      (!_needsName || _nameCtrl.text.trim().isNotEmpty);
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName ?? '');
+    _controller.addListener(_onChanged);
+    _nameCtrl.addListener(_onChanged);
+  }
+
+  void _onChanged() => setState(() {});
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChanged);
+    _controller.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    if (!_canConfirm) return;
+    setState(() => _saving = true);
+    final png = await _controller.toPngBytes();
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (png == null) return;
+    Navigator.of(context).pop(
+      SignatureCaptureResult(
+        png: png,
+        name: _needsName ? _nameCtrl.text.trim() : null,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF1F5F9),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          IconButton(
+            tooltip: 'Undo last stroke',
+            onPressed: _controller.isEmpty ? null : _controller.undo,
+            icon: const Icon(Icons.undo),
+          ),
+          TextButton.icon(
+            onPressed: _controller.isEmpty ? null : _controller.clear,
+            icon: const Icon(Icons.delete_sweep_outlined),
+            label: const Text('Clear'),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (widget.statement != null) ...[
+                Text(
+                  widget.statement!,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (_needsName) ...[
+                TextField(
+                  controller: _nameCtrl,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: InputDecoration(
+                    labelText: widget.nameLabel,
+                    prefixIcon: const Icon(Icons.badge_outlined),
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: theme.colorScheme.outline.withValues(alpha: 0.4),
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SignaturePad(controller: _controller),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: ElevatedButton.icon(
+                      onPressed: _canConfirm ? _confirm : null,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: Text(widget.confirmLabel),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(kGoldColor),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        textStyle: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 17,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

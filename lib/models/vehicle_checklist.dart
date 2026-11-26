@@ -81,6 +81,9 @@ class VehicleChecklist {
   /// did not (re-)sign in this session.
   final String? driverSignatureBase64;
 
+  /// Name of the driver/guide who signed (they are not the logged-in user).
+  final String? driverName;
+
   VehicleChecklist({
     required this.type,
     required this.lead,
@@ -91,6 +94,7 @@ class VehicleChecklist {
     this.remarks = '',
     this.imagePaths = const [],
     this.driverSignatureBase64,
+    this.driverName,
   });
 
   Map<String, dynamic> toJson() {
@@ -121,6 +125,7 @@ class VehicleChecklist {
       'items': items.map((item) => item.toJson()).toList(),
       'remarks': remarks,
       'images': [],
+      if (driverName != null) 'driver_name': driverName,
       if (driverSignatureBase64 != null)
         'driver_signature': 'data:image/png;base64,$driverSignatureBase64',
     };

@@ -3,11 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../config/app_config.dart';
 import '../models/vehicle_checklist.dart';
+import '../providers/auth_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/signature_pad.dart';
 
@@ -128,16 +130,18 @@ List<String> _extractInspectionImageUrls(Map<String, dynamic> source) {
 
 bool _isSignatureKey(String key) {
   final normalized = key.replaceAll('_', '').toLowerCase();
-  return normalized.startsWith('driversignature');
+  return normalized.startsWith('driversignature') ||
+      normalized.startsWith('managersignature');
 }
 
-/// Absolute URL of the stored driver signature, or null if not signed.
+/// Absolute URL of a stored signature, or null if there is none.
 ///
-/// The relative storage path is preferred and resolved against
-/// [kBackendOrigin], like inspection photos. The server's absolute
-/// `driverSignatureUrl` is built from its APP_URL, which may be http:// or
-/// localhost and then cannot be loaded by the app.
-String? _driverSignatureUrl(Map<String, dynamic> source) {
+/// [prefix] is `driver` or `manager` for inspection payloads, or empty for
+/// the `/me/signature` payload (`signature` / `signatureUrl`). The relative
+/// storage path is preferred and resolved against [kBackendOrigin], like
+/// inspection photos: the server's absolute URL is built from its APP_URL,
+/// which may be http:// or localhost and then cannot be loaded by the app.
+String? _signatureUrl(Map<String, dynamic> source, [String prefix = 'driver']) {
   String? fromPath(String raw) {
     if (raw.startsWith('/storage/')) return '$kBackendOrigin$raw';
     if (raw.startsWith('storage/')) return '$kBackendOrigin/$raw';
@@ -148,7 +152,14 @@ String? _driverSignatureUrl(Map<String, dynamic> source) {
   String read(String key) =>
       (source[key] ?? '').toString().trim().replaceAll('\\', '/');
 
-  for (final key in const ['driverSignature', 'driver_signature_path']) {
+  final pathKeys = prefix.isEmpty
+      ? const ['signature']
+      : ['${prefix}Signature', '${prefix}_signature_path'];
+  final urlKeys = prefix.isEmpty
+      ? const ['signatureUrl']
+      : ['${prefix}SignatureUrl', '${prefix}_signature_url'];
+
+  for (final key in [...pathKeys, ...urlKeys]) {
     final raw = read(key);
     if (raw.isEmpty) continue;
     if (raw.startsWith('http://') || raw.startsWith('https://')) {
@@ -157,16 +168,72 @@ String? _driverSignatureUrl(Map<String, dynamic> source) {
     }
     return fromPath(raw);
   }
-
-  for (final key in const ['driverSignatureUrl', 'driver_signature_url']) {
-    final raw = read(key);
-    if (raw.isEmpty) continue;
-    // Keep only the path so the configured backend origin (https) is used.
-    final path = Uri.tryParse(raw)?.path ?? raw;
-    return fromPath(path.isEmpty ? raw : path);
-  }
   return null;
 }
+
+/// One signature box (label, signature image, name and date), used in the
+/// inspection details sheet and the checklist form.
+Widget _signatureTile(
+  ThemeData theme, {
+  required String label,
+  required Widget? image,
+  required String caption,
+  String emptyText = 'Not signed',
+  Widget? action,
+}) {
+  return Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(
+        color: image != null
+            ? const Color(kTealColor).withValues(alpha: 0.35)
+            : theme.colorScheme.outline.withValues(alpha: 0.3),
+      ),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: Color(kRedAccent),
+            fontWeight: FontWeight.w800,
+            fontSize: 13,
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 100,
+          child:
+              image ??
+              Center(
+                child: Text(
+                  emptyText,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ),
+        ),
+        const Divider(height: 16),
+        Text(
+          caption.isEmpty ? '—' : caption,
+          style: TextStyle(
+            color: theme.colorScheme.onSurfaceVariant,
+            fontSize: 12,
+          ),
+        ),
+        if (action != null) ...[const SizedBox(height: 10), action],
+      ],
+    ),
+  );
+}
+
+String _signatureCaption(String name, String signedAt) => [
+  if (name.isNotEmpty) name,
+  if (signedAt.isNotEmpty) 'Signed $signedAt',
+].join(' · ');
 
 String _formatSignedAt(dynamic raw) {
   final parsed = DateTime.tryParse((raw ?? '').toString());
@@ -485,9 +552,12 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
       final items = _inspectionItems(details);
       final remarks = (details['remarks'] ?? details['notes'] ?? '').toString();
       final imageUrls = _extractInspectionImageUrls(merged);
-      final signatureUrl = _driverSignatureUrl(merged);
+      final driverSignatureUrl = _signatureUrl(merged, 'driver');
       final driverName = (merged['driverName'] ?? '').toString();
-      final signedAt = _formatSignedAt(merged['driverSignedAt']);
+      final driverSignedAt = _formatSignedAt(merged['driverSignedAt']);
+      final managerSignatureUrl = _signatureUrl(merged, 'manager');
+      final managerName = (merged['managerName'] ?? '').toString();
+      final managerSignedAt = _formatSignedAt(merged['managerSignedAt']);
       final leadName =
           (lead?['client_company'] ?? lead?['clientCompany'] ?? 'Lead')
               .toString();
@@ -832,7 +902,7 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                           ],
                           const SizedBox(height: 16),
                           Text(
-                            'Driver Signature',
+                            'Signatures',
                             style: TextStyle(
                               color: theme.colorScheme.onSurface,
                               fontSize: 18,
@@ -840,54 +910,45 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                             ),
                           ),
                           const SizedBox(height: 10),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: theme.colorScheme.outline.withOpacity(
-                                  0.3,
-                                ),
-                              ),
-                            ),
-                            child: signatureUrl == null
-                                ? Text(
-                                    'Not signed',
-                                    style: TextStyle(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  )
-                                : Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        height: 110,
-                                        width: double.infinity,
-                                        child: _InspectionImageTile(
-                                          url: signatureUrl,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: _signatureTile(
+                                  theme,
+                                  label: 'Manager Approval',
+                                  image: managerSignatureUrl == null
+                                      ? null
+                                      : _InspectionImageTile(
+                                          url: managerSignatureUrl,
                                           headers: imageHeaders,
                                           fit: BoxFit.contain,
                                         ),
-                                      ),
-                                      const Divider(height: 18),
-                                      Text(
-                                        [
-                                          if (driverName.isNotEmpty) driverName,
-                                          if (signedAt.isNotEmpty)
-                                            'Signed $signedAt',
-                                        ].join(' · '),
-                                        style: TextStyle(
-                                          color: theme
-                                              .colorScheme
-                                              .onSurfaceVariant,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
+                                  caption: _signatureCaption(
+                                    managerName,
+                                    managerSignedAt,
                                   ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _signatureTile(
+                                  theme,
+                                  label: 'Driver/Guide',
+                                  image: driverSignatureUrl == null
+                                      ? null
+                                      : _InspectionImageTile(
+                                          url: driverSignatureUrl,
+                                          headers: imageHeaders,
+                                          fit: BoxFit.contain,
+                                        ),
+                                  caption: _signatureCaption(
+                                    driverName,
+                                    driverSignedAt,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                           if (imageUrls.isNotEmpty) ...[
                             const SizedBox(height: 16),
@@ -1613,6 +1674,18 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   /// Signature already stored on the server when editing an inspection.
   String? _existingSignatureUrl;
 
+  /// Driver/guide name typed when signing (they are not the logged-in user).
+  String? _driverName;
+  String _existingDriverName = '';
+
+  /// Manager Approval: the logged-in user's saved signature, applied by the
+  /// server to every inspection they submit. Drivers never approve.
+  bool _isDriverUser = false;
+  String? _mySignatureUrl;
+  String _myName = '';
+  String? _existingManagerSignatureUrl;
+  String _existingManagerName = '';
+
   final _remarksCtrl = TextEditingController();
   final _odometerCtrl = TextEditingController();
   final _parkingLocationCtrl = TextEditingController();
@@ -1625,9 +1698,24 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     super.initState();
     _seedInitialInspection();
     _loadImageHeaders();
+    _isDriverUser = context.read<AuthProvider>().hasRole('Driver');
+    if (!_isDriverUser) _loadMySignature();
     _loadLeads();
     _loadExistingInspections();
     _loadChecklistDefinitions();
+  }
+
+  Future<void> _loadMySignature() async {
+    try {
+      final data = await ApiService.fetchMySignature();
+      if (!mounted) return;
+      setState(() {
+        _mySignatureUrl = _signatureUrl(data, '');
+        _myName = (data['name'] ?? '').toString();
+      });
+    } catch (_) {
+      // Shown as "not set up"; the user is asked to sign when saving.
+    }
   }
 
   Future<void> _loadImageHeaders() async {
@@ -1681,7 +1769,10 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
                 '')
             .toString();
     _existingImageUrls = _extractInspectionImageUrls(initial);
-    _existingSignatureUrl = _driverSignatureUrl(initial);
+    _existingSignatureUrl = _signatureUrl(initial, 'driver');
+    _existingDriverName = (initial['driverName'] ?? '').toString();
+    _existingManagerSignatureUrl = _signatureUrl(initial, 'manager');
+    _existingManagerName = (initial['managerName'] ?? '').toString();
 
     _submittedItems = _extractSubmittedItems(initial);
   }
@@ -3029,9 +3120,22 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       return;
     }
 
-    // The driver signs once the checklist itself is complete. When editing an
-    // inspection that was already signed, the stored signature is kept unless
-    // the driver chose to re-sign.
+    // Manager Approval uses the logged-in user's saved signature. Ask for it
+    // once if they have not saved one yet.
+    if (!_isDriverUser &&
+        _existingManagerSignatureUrl == null &&
+        _mySignatureUrl == null) {
+      final saved = await _setUpMySignature(
+        statement:
+            'Manager Approval: save your signature once. It is added '
+            'automatically to every checklist you submit.',
+      );
+      if (!saved || !mounted) return;
+    }
+
+    // The driver/guide signs once the checklist itself is complete. When
+    // editing an inspection that was already signed, the stored signature is
+    // kept unless they chose to re-sign.
     if (_signaturePng == null && _existingSignatureUrl == null) {
       final signed = await _captureDriverSignature();
       if (!signed || !mounted) return;
@@ -3052,6 +3156,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         driverSignatureBase64: _signaturePng == null
             ? null
             : base64Encode(_signaturePng!),
+        driverName: _driverName,
       );
 
       int inspectionId;
@@ -3465,7 +3570,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
                     ],
                   ),
                   const SizedBox(height: 22),
-                  _sectionHeading(theme, 'Driver Signature'),
+                  _sectionHeading(theme, 'Signatures'),
                   const SizedBox(height: 10),
                   _buildSignatureCard(theme),
                   const SizedBox(height: 90),
@@ -3479,84 +3584,144 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     );
   }
 
-  /// Opens the full-screen signature pad. Returns true once the driver has
-  /// confirmed a signature.
+  /// Opens the signature pad for the driver/guide. Returns true once they
+  /// have confirmed a signature and their name.
   Future<bool> _captureDriverSignature() async {
     final okCount = _items.where((i) => i.status == 'OK').length;
     final nokCount = _items.where((i) => i.status == 'NOK').length;
     final plate =
         (_selectedVehicle?['plate_no'] ?? _selectedVehicle?['plateNo'] ?? '')
             .toString();
+    final vehicle = plate.isEmpty ? 'this vehicle' : plate;
 
-    final png = await Navigator.of(context).push<Uint8List>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => _DriverSignatureScreen(
-          checklistLabel: checklistTypeLabel(_checklistType),
-          vehiclePlate: plate,
-          okCount: okCount,
-          nokCount: nokCount,
-        ),
-      ),
+    final result = await SignatureCaptureScreen.open(
+      context,
+      title: 'Driver/Guide Signature',
+      statement:
+          'I confirm the ${checklistTypeLabel(_checklistType)} checklist for '
+          '$vehicle is accurate: $okCount OK, $nokCount '
+          '${nokCount == 1 ? 'issue' : 'issues'}.',
+      nameLabel: 'Driver/Guide name',
+      initialName: _driverName ?? _existingDriverName,
     );
 
-    if (png == null || !mounted) return false;
-    setState(() => _signaturePng = png);
+    if (result == null || !mounted) return false;
+    setState(() {
+      _signaturePng = result.png;
+      _driverName = result.name;
+    });
     return true;
   }
 
-  Widget _buildSignatureCard(ThemeData theme) {
-    final hasNew = _signaturePng != null;
-    final hasExisting = !hasNew && _existingSignatureUrl != null;
+  /// Captures the logged-in user's signature and saves it to their profile.
+  Future<bool> _setUpMySignature({String? statement}) async {
+    final result = await SignatureCaptureScreen.open(
+      context,
+      title: 'Your Signature',
+      statement:
+          statement ??
+          'This signature is added as Manager Approval to the checklists '
+              'you submit.',
+      confirmLabel: 'Save Signature',
+    );
+    if (result == null || !mounted) return false;
 
-    Widget preview;
-    if (hasNew) {
-      preview = Image.memory(_signaturePng!, fit: BoxFit.contain);
-    } else if (hasExisting) {
-      preview = _InspectionImageTile(
-        url: _existingSignatureUrl!,
-        headers: _imageHeaders,
-        fit: BoxFit.contain,
+    try {
+      final data = await ApiService.saveMySignature(base64Encode(result.png));
+      if (!mounted) return false;
+      setState(() {
+        _mySignatureUrl = _signatureUrl(data, '');
+        _myName = (data['name'] ?? _myName).toString();
+      });
+      return _mySignatureUrl != null;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save your signature: $e')),
+        );
+      }
+      return false;
+    }
+  }
+
+  Widget _buildSignatureCard(ThemeData theme) {
+    // Manager Approval: an inspection keeps the signature it was approved
+    // with; otherwise the user's saved signature will be applied on save.
+    Widget managerTile;
+    if (_existingManagerSignatureUrl != null) {
+      managerTile = _signatureTile(
+        theme,
+        label: 'Manager Approval',
+        image: _InspectionImageTile(
+          url: _existingManagerSignatureUrl!,
+          headers: _imageHeaders,
+          fit: BoxFit.contain,
+        ),
+        caption: _existingManagerName,
+      );
+    } else if (_isDriverUser) {
+      managerTile = _signatureTile(
+        theme,
+        label: 'Manager Approval',
+        image: null,
+        caption: '',
+        emptyText: 'The manager signs on the printed PDF.',
       );
     } else {
-      preview = Center(
-        child: Text(
-          'The driver will sign with the pen when you save.',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+      managerTile = _signatureTile(
+        theme,
+        label: 'Manager Approval',
+        image: _mySignatureUrl == null
+            ? null
+            : _InspectionImageTile(
+                url: _mySignatureUrl!,
+                headers: _imageHeaders,
+                fit: BoxFit.contain,
+              ),
+        caption: _mySignatureUrl == null
+            ? ''
+            : '$_myName · added automatically on save',
+        emptyText: 'Save your signature once to approve checklists.',
+        action: OutlinedButton.icon(
+          onPressed: _submitting ? null : () => _setUpMySignature(),
+          icon: const Icon(Icons.draw_outlined),
+          label: Text(
+            _mySignatureUrl == null ? 'Set up signature' : 'Change',
+          ),
         ),
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: hasNew || hasExisting
-              ? const Color(kTealColor).withOpacity(0.35)
-              : theme.colorScheme.outline.withOpacity(0.35),
-        ),
+    final hasNew = _signaturePng != null;
+    final hasExisting = !hasNew && _existingSignatureUrl != null;
+    final driverTile = _signatureTile(
+      theme,
+      label: 'Driver/Guide',
+      image: hasNew
+          ? Image.memory(_signaturePng!, fit: BoxFit.contain)
+          : hasExisting
+          ? _InspectionImageTile(
+              url: _existingSignatureUrl!,
+              headers: _imageHeaders,
+              fit: BoxFit.contain,
+            )
+          : null,
+      caption: _driverName ?? _existingDriverName,
+      emptyText: 'The driver/guide signs with the pen when you save.',
+      action: OutlinedButton.icon(
+        onPressed: _submitting ? null : _captureDriverSignature,
+        icon: const Icon(Icons.draw_outlined),
+        label: Text(hasNew || hasExisting ? 'Re-sign' : 'Sign now'),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(height: 110, child: preview),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: _submitting ? null : _captureDriverSignature,
-            icon: const Icon(Icons.draw_outlined),
-            label: Text(hasNew || hasExisting ? 'Re-sign' : 'Sign now'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-          ),
-        ],
-      ),
+    );
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: managerTile),
+        const SizedBox(width: 12),
+        Expanded(child: driverTile),
+      ],
     );
   }
 
@@ -4923,152 +5088,4 @@ class _OwnedTextControllerState extends State<_OwnedTextController> {
 
   @override
   Widget build(BuildContext context) => widget.builder(context, _controller);
-}
-
-/// Full-screen page where the driver signs with the stylus after completing
-/// the checklist. Pops with the PNG bytes, or null if cancelled.
-class _DriverSignatureScreen extends StatefulWidget {
-  const _DriverSignatureScreen({
-    required this.checklistLabel,
-    required this.vehiclePlate,
-    required this.okCount,
-    required this.nokCount,
-  });
-
-  final String checklistLabel;
-  final String vehiclePlate;
-  final int okCount;
-  final int nokCount;
-
-  @override
-  State<_DriverSignatureScreen> createState() => _DriverSignatureScreenState();
-}
-
-class _DriverSignatureScreenState extends State<_DriverSignatureScreen> {
-  final _controller = SignatureController();
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.addListener(_onChanged);
-  }
-
-  void _onChanged() => setState(() {});
-
-  @override
-  void dispose() {
-    _controller.removeListener(_onChanged);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _confirm() async {
-    if (_controller.isEmpty || _saving) return;
-    setState(() => _saving = true);
-    final png = await _controller.toPngBytes();
-    if (!mounted) return;
-    setState(() => _saving = false);
-    if (png == null) return;
-    Navigator.of(context).pop(png);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final vehicle = widget.vehiclePlate.isEmpty
-        ? 'this vehicle'
-        : widget.vehiclePlate;
-    final issueWord = widget.nokCount == 1 ? 'issue' : 'issues';
-
-    return Scaffold(
-      backgroundColor: const Color(0xFFF1F5F9),
-      appBar: AppBar(
-        title: const Text('Driver Signature'),
-        actions: [
-          IconButton(
-            tooltip: 'Undo last stroke',
-            onPressed: _controller.isEmpty ? null : _controller.undo,
-            icon: const Icon(Icons.undo),
-          ),
-          TextButton.icon(
-            onPressed: _controller.isEmpty ? null : _controller.clear,
-            icon: const Icon(Icons.delete_sweep_outlined),
-            label: const Text('Clear'),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'I confirm the ${widget.checklistLabel} checklist for $vehicle '
-                'is accurate: ${widget.okCount} OK, ${widget.nokCount} $issueWord.',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: theme.colorScheme.outline.withOpacity(0.4),
-                    ),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: SignaturePad(controller: _controller),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 18),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                      ),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: ElevatedButton.icon(
-                      onPressed: _controller.isEmpty || _saving
-                          ? null
-                          : _confirm,
-                      icon: const Icon(Icons.check_circle_outline),
-                      label: const Text('Confirm Signature'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(kGoldColor),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 18),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        textStyle: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 17,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
