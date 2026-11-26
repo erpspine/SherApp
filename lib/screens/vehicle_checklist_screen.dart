@@ -1591,12 +1591,7 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                           : ListView.builder(
                               // Bottom padding keeps the last card clear of
                               // the "New Checklist" button.
-                              padding: const EdgeInsets.fromLTRB(
-                                16,
-                                8,
-                                16,
-                                96,
-                              ),
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                               itemCount: filtered.length,
                               itemBuilder: (_, i) =>
                                   _checklistCard(filtered[i]),
@@ -2101,6 +2096,116 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     return const [];
   }
 
+  /// Items start as OK so the inspector only marks the ones with issues as
+  /// NOK. Saved answers (when editing) are kept as they are.
+  List<ChecklistItem> _defaultToOk(List<ChecklistItem> items) {
+    for (final item in items) {
+      if (item.status != 'OK' && item.status != 'NOK') item.status = 'OK';
+    }
+    return items;
+  }
+
+  Future<void> _markAllOk() async {
+    final withIssues = _items
+        .where((i) => i.status == 'NOK' && i.issue.trim().isNotEmpty)
+        .length;
+    if (withIssues > 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Mark all OK?'),
+          content: Text(
+            '$withIssues item${withIssues == 1 ? ' has' : 's have'} an issue '
+            'description that will be cleared.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Mark all OK'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    setState(() {
+      for (final item in _items) {
+        item.status = 'OK';
+        item.issue = '';
+      }
+    });
+  }
+
+  Widget _buildAllOkBar(ThemeData theme) {
+    final okCount = _items.where((i) => i.status == 'OK').length;
+    final nokCount = _items.where((i) => i.status == 'NOK').length;
+    final allOk = okCount == _items.length;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: allOk ? const Color(0xFFEAF7F4) : const Color(0xFFFFF6F4),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: (allOk ? const Color(kTealColor) : const Color(kRedAccent))
+              .withValues(alpha: 0.3),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            allOk ? Icons.verified_outlined : Icons.report_problem_outlined,
+            color: allOk ? const Color(kTealColor) : const Color(kRedAccent),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  allOk
+                      ? 'All ${_items.length} items OK'
+                      : '$okCount OK · $nokCount with issues',
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurface,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Everything starts as OK. Tap NOK on any item with an issue.',
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: allOk ? null : _markAllOk,
+            icon: const Icon(Icons.done_all, size: 18),
+            label: const Text('Mark all OK'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(kTealColor),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   List<ChecklistItem> _mergeSubmittedValues(List<ChecklistItem> items) {
     if (_submittedItems.isEmpty) return items;
 
@@ -2159,6 +2264,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         final name = driver is Map ? (driver['name'] ?? '').toString() : '';
         return name.trim().isEmpty ? null : name.trim();
       }
+
       final seenLeadIds = <String>{};
       final leadsById = <String, Map<String, dynamic>>{};
       final vehiclesById = <int, Map<String, dynamic>>{};
@@ -2380,7 +2486,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         resolvedType,
         sourceDefinitions: definitions,
       );
-      final mergedItems = _mergeSubmittedValues(resolvedItems);
+      final mergedItems = _defaultToOk(_mergeSubmittedValues(resolvedItems));
 
       setState(() {
         _checklistDefinitions = definitions;
@@ -2994,7 +3100,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   void _changeChecklistType(String type) {
     setState(() {
       _checklistType = type;
-      _items = _mergeSubmittedValues(_buildItemsForType(type));
+      _items = _defaultToOk(_mergeSubmittedValues(_buildItemsForType(type)));
     });
 
     if (_selectedLead != null) {
@@ -3687,12 +3793,14 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
                       message:
                           'No checklist items found for ${checklistTypeLabel(_checklistType)}.',
                     )
-                  else
+                  else ...[
+                    _buildAllOkBar(theme),
                     ..._items.asMap().entries.map((entry) {
                       final index = entry.key;
                       final item = entry.value;
                       return _checklistItemWidget(item, index, theme);
                     }),
+                  ],
                   const SizedBox(height: 22),
                   _sectionHeading(theme, 'Remarks & Photos'),
                   const SizedBox(height: 10),
@@ -4020,9 +4128,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         action: OutlinedButton.icon(
           onPressed: _submitting ? null : () => _setUpMySignature(),
           icon: const Icon(Icons.draw_outlined),
-          label: Text(
-            _mySignatureUrl == null ? 'Set up signature' : 'Change',
-          ),
+          label: Text(_mySignatureUrl == null ? 'Set up signature' : 'Change'),
         ),
       );
     }
@@ -5239,7 +5345,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Mark this item as OK or NOK.',
+                      'OK by default. Tap NOK if there is an issue.',
                       style: TextStyle(
                         color: theme.colorScheme.onSurfaceVariant,
                         fontSize: 13,
