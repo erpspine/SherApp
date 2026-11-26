@@ -72,7 +72,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _MenuItem(
       title: 'Dashboard',
       icon: Icons.dashboard_outlined,
-      screenBuilder: () => DashboardScreen(),
+      screenBuilder: () => DashboardScreen(onProfileTap: _openProfile),
       permission: 'dashboard.view',
     ),
     _MenuItem(

@@ -10,7 +10,10 @@ import 'lease_calendar_screen.dart';
 import 'vehicle_availability_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  const DashboardScreen({super.key, this.onProfileTap});
+
+  /// Called when the user taps their initials in the header.
+  final VoidCallback? onProfileTap;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -18,6 +21,7 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   bool _loading = true;
+  String _userName = '';
   String _error = '';
 
   /// Sections that failed on the last load. A 403 is not counted: it only
@@ -48,6 +52,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _calendarYear = now.year;
     _selectedDateKey = _toDateKey(now);
     _load();
+    _loadUser();
+  }
+
+  /// Shows the cached user straight away, then refreshes it from /me.
+  Future<void> _loadUser() async {
+    String nameOf(Map<String, dynamic>? user) =>
+        (user?['name'] ?? user?['full_name'] ?? '').toString().trim();
+
+    final cached = nameOf(await ApiService.getCurrentUser());
+    if (mounted && cached.isNotEmpty) setState(() => _userName = cached);
+    try {
+      final fresh = nameOf(await ApiService.refreshMeCache());
+      if (mounted && fresh.isNotEmpty) setState(() => _userName = fresh);
+    } catch (_) {
+      // Keep the cached name.
+    }
+  }
+
+  String get _greeting {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good Morning,';
+    if (hour < 17) return 'Good Afternoon,';
+    return 'Good Evening,';
+  }
+
+  String get _initials {
+    final parts = _userName
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'U';
+    if (parts.length == 1) {
+      final p = parts.first;
+      return p.substring(0, p.length >= 2 ? 2 : 1).toUpperCase();
+    }
+    return (parts[0][0] + parts[1][0]).toUpperCase();
   }
 
   Future<void> _load() async {
@@ -333,7 +373,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Good Morning,',
+                  _greeting,
                   style: TextStyle(
                     color: theme.colorScheme.onSurfaceVariant,
                     fontSize: 14 * scale,
@@ -342,7 +382,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Duncan Osur 👋',
+                  _userName.isEmpty ? 'Welcome 👋' : '$_userName 👋',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -402,20 +442,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
           const SizedBox(width: 6),
-          Container(
-            width: 44,
-            height: 44,
-            decoration: const BoxDecoration(
-              color: Color(kGoldColor),
-              shape: BoxShape.circle,
-            ),
-            child: const Center(
-              child: Text(
-                'DO',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
+          Tooltip(
+            message: 'My Profile',
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: widget.onProfileTap,
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: const BoxDecoration(
+                  color: Color(kGoldColor),
+                  shape: BoxShape.circle,
+                ),
+                child: Center(
+                  child: Text(
+                    _initials,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                    ),
+                  ),
                 ),
               ),
             ),
