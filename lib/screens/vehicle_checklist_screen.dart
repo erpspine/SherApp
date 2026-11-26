@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -441,10 +442,251 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
   int? _editInspectionId;
   int? _deleteInspectionId;
 
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+  DateTime? _fromDate;
+  DateTime? _toDate;
+
+  static final _dayFormat = DateFormat('d MMM yyyy');
+  static final _doneFormat = DateFormat('d MMM yyyy, HH:mm');
+
   @override
   void initState() {
     super.initState();
     _loadChecklists();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  /// When the checklist was done (submitted), in local time.
+  DateTime? _checklistDate(Map<String, dynamic> checklist) {
+    final raw =
+        checklist['createdAt'] ??
+        checklist['created_at'] ??
+        checklist['date'] ??
+        checklist['inspection_date'];
+    return DateTime.tryParse((raw ?? '').toString())?.toLocal();
+  }
+
+  String _searchText(Map<String, dynamic> checklist) {
+    final lead = checklist['lead'];
+    final vehicle = checklist['vehicle'];
+    String read(dynamic map, List<String> keys) {
+      if (map is! Map) return '';
+      return keys.map((k) => (map[k] ?? '').toString()).join(' ');
+    }
+
+    final rawType = (checklist['checklistType'] ?? checklist['type'] ?? '')
+        .toString();
+    return [
+      '#${checklist['id'] ?? ''}',
+      checklistTypeLabel(rawType),
+      read(lead, const [
+        'clientCompany',
+        'client_company',
+        'bookingRef',
+        'booking_ref',
+        'groupName',
+      ]),
+      read(vehicle, const [
+        'make',
+        'model',
+        'plateNo',
+        'plate_no',
+        'vehicleNo',
+        'vehicle_no',
+      ]),
+      (checklist['driverName'] ?? '').toString(),
+      (checklist['managerName'] ?? '').toString(),
+      (checklist['remarks'] ?? '').toString(),
+    ].join(' ').toLowerCase();
+  }
+
+  bool get _hasFilters =>
+      _query.isNotEmpty || _fromDate != null || _toDate != null;
+
+  List<Map<String, dynamic>> get _filteredChecklists {
+    final terms = _query
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    final from = _fromDate == null
+        ? null
+        : DateTime(_fromDate!.year, _fromDate!.month, _fromDate!.day);
+    // Inclusive: everything before the start of the day after "To".
+    final toExclusive = _toDate == null
+        ? null
+        : DateTime(_toDate!.year, _toDate!.month, _toDate!.day + 1);
+
+    return _checklists.whereType<Map>().map(Map<String, dynamic>.from).where((
+      checklist,
+    ) {
+      if (from != null || toExclusive != null) {
+        final date = _checklistDate(checklist);
+        if (date == null) return false;
+        if (from != null && date.isBefore(from)) return false;
+        if (toExclusive != null && !date.isBefore(toExclusive)) return false;
+      }
+      if (terms.isEmpty) return true;
+      final text = _searchText(checklist);
+      return terms.every(text.contains);
+    }).toList();
+  }
+
+  Future<void> _pickDate({required bool isFrom}) async {
+    final now = DateTime.now();
+    final initial = (isFrom ? _fromDate : _toDate) ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(now.year + 1, 12, 31),
+      helpText: isFrom ? 'From date' : 'To date',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isFrom) {
+        _fromDate = picked;
+        if (_toDate != null && _toDate!.isBefore(picked)) _toDate = picked;
+      } else {
+        _toDate = picked;
+        if (_fromDate != null && _fromDate!.isAfter(picked)) {
+          _fromDate = picked;
+        }
+      }
+    });
+  }
+
+  void _clearFilters() {
+    _searchCtrl.clear();
+    setState(() {
+      _query = '';
+      _fromDate = null;
+      _toDate = null;
+    });
+  }
+
+  Widget _dateButton(ThemeData theme, {required bool isFrom}) {
+    final value = isFrom ? _fromDate : _toDate;
+    return Expanded(
+      child: OutlinedButton.icon(
+        onPressed: () => _pickDate(isFrom: isFrom),
+        icon: Icon(
+          Icons.calendar_today_outlined,
+          size: 16,
+          color: value == null
+              ? theme.colorScheme.onSurfaceVariant
+              : const Color(kTealColor),
+        ),
+        label: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value == null
+                ? (isFrom ? 'From' : 'To')
+                : '${isFrom ? 'From' : 'To'}: ${_dayFormat.format(value)}',
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: value == null
+                  ? theme.colorScheme.onSurfaceVariant
+                  : theme.colorScheme.onSurface,
+              fontWeight: value == null ? FontWeight.w500 : FontWeight.w700,
+            ),
+          ),
+        ),
+        style: OutlinedButton.styleFrom(
+          backgroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          side: BorderSide(
+            color: value == null
+                ? theme.colorScheme.outline.withValues(alpha: 0.35)
+                : const Color(kTealColor).withValues(alpha: 0.5),
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _filterBar(ThemeData theme, int shown) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _searchCtrl,
+            onChanged: (value) => setState(() => _query = value.trim()),
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              hintText: 'Search client, booking ref, vehicle, plate, driver…',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _query = '');
+                      },
+                    ),
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(vertical: 14),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(
+                  color: theme.colorScheme.outline.withValues(alpha: 0.35),
+                ),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(
+                  color: theme.colorScheme.outline.withValues(alpha: 0.35),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _dateButton(theme, isFrom: true),
+              const SizedBox(width: 10),
+              _dateButton(theme, isFrom: false),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text(
+                _hasFilters
+                    ? '$shown of ${_checklists.length} checklists'
+                    : '${_checklists.length} checklists',
+                style: TextStyle(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              if (_hasFilters)
+                TextButton.icon(
+                  onPressed: _clearFilters,
+                  icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
+                  label: const Text('Clear filters'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadChecklists() async {
@@ -1326,16 +1568,50 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                 ],
               ),
             )
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _checklists.length,
-              itemBuilder: (_, i) => _checklistCard(_checklists[i]),
+          : Builder(
+              builder: (context) {
+                final filtered = _filteredChecklists;
+                return Column(
+                  children: [
+                    _filterBar(theme, filtered.length),
+                    Expanded(
+                      child: filtered.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  'No checklists match your search or dates.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              // Bottom padding keeps the last card clear of
+                              // the "New Checklist" button.
+                              padding: const EdgeInsets.fromLTRB(
+                                16,
+                                8,
+                                16,
+                                96,
+                              ),
+                              itemCount: filtered.length,
+                              itemBuilder: (_, i) =>
+                                  _checklistCard(filtered[i]),
+                            ),
+                    ),
+                  ],
+                );
+              },
             ),
     );
   }
 
   Widget _checklistCard(Map<String, dynamic> checklist) {
     final theme = Theme.of(context);
+    final doneAt = _checklistDate(checklist);
     final inspectionId = _inspectionId(checklist);
     final rawType = (checklist['checklistType'] ?? checklist['type'] ?? '');
     final type = checklistTypeLabel(rawType.toString());
@@ -1505,6 +1781,27 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
               ),
             ],
           ),
+          if (doneAt != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.event_available_outlined,
+                  color: theme.colorScheme.secondary,
+                  size: 16,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Done ${_doneFormat.format(doneAt)}',
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurface,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           // Progress bar
           ClipRRect(
