@@ -204,6 +204,20 @@ class _HomeScreenState extends State<HomeScreen> {
     if (target >= 0) setState(() => _selectedIndex = target);
   }
 
+  /// Opens the logged-in user's own profile (details and saved signature).
+  /// Available to every user, unlike the Settings menu entry.
+  void _openProfile() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: const Color(0xFFF7F3EC),
+          appBar: AppBar(title: const Text('My Profile')),
+          body: const SettingsScreen(profileOnly: true),
+        ),
+      ),
+    );
+  }
+
   static String _displayName(Map<String, dynamic>? user) =>
       (user?['name'] ?? user?['full_name'] ?? user?['email'] ?? 'User')
           .toString();
@@ -242,15 +256,24 @@ class _HomeScreenState extends State<HomeScreen> {
                   margin: const EdgeInsets.only(right: 12),
                   child: FutureBuilder<Map<String, dynamic>?>(
                     future: _profileFuture,
-                    builder: (context, snapshot) => CircleAvatar(
-                      radius: 18,
-                      backgroundColor: Theme.of(context).colorScheme.secondary,
-                      child: Text(
-                        _initialsFromName(_displayName(snapshot.data)),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
+                    builder: (context, snapshot) => InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _openProfile,
+                      child: Tooltip(
+                        message: 'My Profile',
+                        child: CircleAvatar(
+                          radius: 18,
+                          backgroundColor: Theme.of(
+                            context,
+                          ).colorScheme.secondary,
+                          child: Text(
+                            _initialsFromName(_displayName(snapshot.data)),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -543,66 +566,73 @@ class _HomeScreenState extends State<HomeScreen> {
         final email = (user?['email'] ?? '').toString();
         final initials = _initialsFromName(name);
 
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF8F7F3),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFC9A961),
-                  shape: BoxShape.circle,
-                ),
-                child: Center(
-                  child: Text(
-                    initials,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 16,
-                    ),
+        return InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () {
+            Navigator.of(context).pop(); // close the drawer
+            _openProfile();
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8F7F3),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFC9A961),
+                    shape: BoxShape.circle,
                   ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  child: Center(
+                    child: Text(
+                      initials,
                       style: const TextStyle(
-                        color: Color(0xFF1D2D4A),
-                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
                         fontSize: 16,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      email.isEmpty ? 'Signed in' : email,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFF7A879D),
-                        fontWeight: FontWeight.w500,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-              const Icon(
-                Icons.keyboard_arrow_down_rounded,
-                color: Color(0xFF9A8650),
-              ),
-            ],
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF1D2D4A),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        email.isEmpty ? 'Signed in' : email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF7A879D),
+                          fontWeight: FontWeight.w500,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: Color(0xFF9A8650),
+                ),
+              ],
+            ),
           ),
         );
       },

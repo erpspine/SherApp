@@ -7,7 +7,12 @@ import '../services/api_service.dart';
 import '../widgets/my_signature_card.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.profileOnly = false});
+
+  /// Shows only the personal profile (details and signature), without the
+  /// company/notification tabs. Used by "My Profile", which every user can
+  /// open even without the settings permission.
+  final bool profileOnly;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -26,7 +31,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _profileLastNameCtrl = TextEditingController();
   final _profileEmailCtrl = TextEditingController();
   final _profilePhoneCtrl = TextEditingController();
-  final _profileAddressCtrl = TextEditingController();
 
   // Company controllers
   final _companyNameCtrl = TextEditingController();
@@ -112,7 +116,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadCompanySettings();
+    if (!widget.profileOnly) _loadCompanySettings();
     _loadProfile();
   }
 
@@ -122,7 +126,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _profileLastNameCtrl.dispose();
     _profileEmailCtrl.dispose();
     _profilePhoneCtrl.dispose();
-    _profileAddressCtrl.dispose();
     _companyNameCtrl.dispose();
     _companyEmailCtrl.dispose();
     _companyPhoneCtrl.dispose();
@@ -142,9 +145,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         data = await ApiService.get('/profile');
       } catch (_) {
         try {
-          data = await ApiService.get('/user');
-        } catch (_) {
-          return; // Both endpoints failed
+          data = await ApiService.get('/me');
+        } catch (e) {
+          debugPrint('Profile load error: $e');
+          return;
         }
       }
 
@@ -178,12 +182,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'phoneNumber',
           'mobile',
           'telephone',
-        ]);
-        _profileAddressCtrl.text = _stringFrom(profile, const [
-          'address',
-          'physical_address',
-          'physicalAddress',
-          'location',
         ]);
       });
     } catch (e) {
@@ -317,24 +315,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _saveProfile() async {
     setState(() => _saving = true);
     try {
-      try {
-        await ApiService.put('/profile', {
-          'first_name': _profileFirstNameCtrl.text.trim(),
-          'last_name': _profileLastNameCtrl.text.trim(),
-          'email': _profileEmailCtrl.text.trim(),
-          'phone': _profilePhoneCtrl.text.trim(),
-          'address': _profileAddressCtrl.text.trim(),
-        });
-      } catch (_) {
-        await ApiService.post('/profile', {
-          'first_name': _profileFirstNameCtrl.text.trim(),
-          'last_name': _profileLastNameCtrl.text.trim(),
-          'email': _profileEmailCtrl.text.trim(),
-          'phone': _profilePhoneCtrl.text.trim(),
-          'address': _profileAddressCtrl.text.trim(),
-          '_method': 'PUT',
-        });
-      }
+      final firstName = _profileFirstNameCtrl.text.trim();
+      final lastName = _profileLastNameCtrl.text.trim();
+      await ApiService.put('/profile', {
+        'name': '$firstName $lastName'.trim(),
+        'first_name': firstName,
+        'last_name': lastName,
+        'email': _profileEmailCtrl.text.trim(),
+        'phone': _profilePhoneCtrl.text.trim(),
+      });
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -432,15 +421,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-              children: [
-                _buildTabSelector(),
-                const SizedBox(height: 18),
-                if (_tabIndex == 0) _buildProfileTab(),
-                if (_tabIndex == 1) _buildCompanyTab(),
-                if (_tabIndex == 2) _buildNotificationsTab(),
-                if (_tabIndex == 3) _buildAppearanceTab(),
-                if (_tabIndex == 4) _buildSecurityTab(),
-              ],
+              children: widget.profileOnly
+                  ? [_buildProfileTab()]
+                  : [
+                      _buildTabSelector(),
+                      const SizedBox(height: 18),
+                      if (_tabIndex == 0) _buildProfileTab(),
+                      if (_tabIndex == 1) _buildCompanyTab(),
+                      if (_tabIndex == 2) _buildNotificationsTab(),
+                      if (_tabIndex == 3) _buildAppearanceTab(),
+                      if (_tabIndex == 4) _buildSecurityTab(),
+                    ],
             ),
     );
   }
@@ -689,13 +680,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             label: 'Phone',
             icon: Icons.phone,
             keyboardType: TextInputType.phone,
-          ),
-          const SizedBox(height: 12),
-          _buildTextField(
-            controller: _profileAddressCtrl,
-            label: 'Address',
-            icon: Icons.location_on,
-            maxLines: 3,
           ),
           const SizedBox(height: 16),
           SizedBox(
