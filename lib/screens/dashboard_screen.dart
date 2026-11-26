@@ -20,6 +20,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _loading = true;
   String _error = '';
 
+  /// Sections that failed on the last load. A 403 is not counted: it only
+  /// means the user lacks that permission, which is expected for some roles.
+  List<String> _failedSections = const <String>[];
+
   int _totalFleet = 0;
   int _activeLeases = 0;
   int _openQuotations = 0;
@@ -53,27 +57,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
 
     try {
-      final dashboardRaw = await ApiService.get(
-        '/dashboard',
-      ).catchError((_) => <String, dynamic>{});
-      final vehiclesRaw = await ApiService.fetchList(
-        '/vehicles',
-      ).catchError((_) => <dynamic>[]);
-      final leadsRaw = await ApiService.fetchList(
-        '/leads',
-      ).catchError((_) => <dynamic>[]);
-      final quotationsRaw = await ApiService.fetchList(
-        '/quotations',
-      ).catchError((_) => <dynamic>[]);
-      final invoicesRaw = await ApiService.fetchList(
-        '/invoices',
-      ).catchError((_) => <dynamic>[]);
-      final proformaRaw = await ApiService.fetchList(
-        '/proforma-invoices',
-      ).catchError((_) => <dynamic>[]);
-      final allocationsRaw = await ApiService.fetchList(
-        '/safari-allocations',
-      ).catchError((_) => <dynamic>[]);
+      // Each section degrades independently to an empty value so one failing
+      // endpoint does not blank the whole dashboard. Requests run in parallel.
+      final failed = <String>[];
+      Future<T> guard<T>(String label, Future<T> request, T fallback) =>
+          request.catchError((Object e) {
+            if (!(e is ApiException && e.statusCode == 403)) failed.add(label);
+            return fallback;
+          });
+
+      final results = await Future.wait<dynamic>([
+        guard<dynamic>(
+          'Summary',
+          ApiService.get('/dashboard'),
+          <String, dynamic>{},
+        ),
+        guard('Vehicles', ApiService.fetchList('/vehicles'), <dynamic>[]),
+        guard('Leads', ApiService.fetchList('/leads'), <dynamic>[]),
+        guard('Quotations', ApiService.fetchList('/quotations'), <dynamic>[]),
+        guard('Invoices', ApiService.fetchList('/invoices'), <dynamic>[]),
+        guard(
+          'Proforma invoices',
+          ApiService.fetchList('/proforma-invoices'),
+          <dynamic>[],
+        ),
+        guard(
+          'Allocations',
+          ApiService.fetchList('/safari-allocations'),
+          <dynamic>[],
+        ),
+      ]);
+
+      if (failed.length == results.length) {
+        throw ApiException(
+          0,
+          'Could not reach the server. Check your connection and try again.',
+        );
+      }
+
+      final dashboardRaw = results[0];
+      final vehiclesRaw = results[1] as List<dynamic>;
+      final leadsRaw = results[2] as List<dynamic>;
+      final quotationsRaw = results[3] as List<dynamic>;
+      final invoicesRaw = results[4] as List<dynamic>;
+      final proformaRaw = results[5] as List<dynamic>;
+      final allocationsRaw = results[6] as List<dynamic>;
 
       final dashboardData = dashboardRaw is Map
           ? (dashboardRaw['data'] ?? dashboardRaw['dashboard'] ?? dashboardRaw)
@@ -162,6 +190,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _recentQuotations = quotations.take(3).toList();
         _revenueSeries = revenueData;
         _calendarAllocations = allocationsByDate;
+        _failedSections = failed;
 
         final selectedHasItems =
             _selectedDateKey.isNotEmpty &&
@@ -176,7 +205,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        _error = e is ApiException ? e.message : e.toString();
       });
     }
   }
@@ -201,12 +230,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            'Failed to load dashboard\n$_error',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Failed to load dashboard\n$_error',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+            ],
           ),
         ),
       );
@@ -219,6 +259,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
         children: [
           _header(),
+          if (_failedSections.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _partialFailureBanner(),
+          ],
           const SizedBox(height: 16),
           _searchBar(),
           const SizedBox(height: 16),
@@ -236,6 +280,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _recentActivityHeader(),
           const SizedBox(height: 10),
           _activityCard(isOperator: isOperator),
+        ],
+      ),
+    );
+  }
+
+  Widget _partialFailureBanner() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        border: Border.all(color: const Color(0xFFFDE68A)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.warning_amber_rounded,
+            color: Color(0xFFB45309),
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Some data could not be loaded: ${_failedSections.join(', ')}',
+              style: const TextStyle(color: Color(0xFF78350F), fontSize: 13),
+            ),
+          ),
+          TextButton(onPressed: _load, child: const Text('Retry')),
         ],
       ),
     );

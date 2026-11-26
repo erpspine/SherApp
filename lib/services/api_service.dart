@@ -131,9 +131,20 @@ class ApiService {
     }
 
     if (res.statusCode >= 200 && res.statusCode < 300) return body;
+    // Laravel validation responses carry every failed rule under `errors`;
+    // its `message` only repeats the first one.
+    final errors = body is Map ? body['errors'] : null;
+    final validation = errors is Map
+        ? errors.values
+              .expand((v) => v is List ? v : [v])
+              .map((v) => v.toString())
+              .join(' ')
+        : '';
     throw ApiException(
       res.statusCode,
-      body is Map
+      validation.isNotEmpty
+          ? validation
+          : body is Map
           ? (body['message']?.toString() ??
                 'Request failed (${res.statusCode})')
           : 'Request failed (${res.statusCode})',
@@ -828,6 +839,33 @@ class ApiService {
     Map<String, dynamic> payload,
   ) async {
     final data = await put('/odometer-logs/$logId', payload);
+    if (data is Map<String, dynamic>) return data;
+    if (data is Map) return Map<String, dynamic>.from(data);
+    return <String, dynamic>{};
+  }
+
+  /// Same as [updateOdometerLog] but replaces the log's photo. Sent as a
+  /// multipart POST with `_method=PUT` because PHP only parses multipart
+  /// bodies on POST.
+  static Future<Map<String, dynamic>> updateOdometerLogMultipart(
+    dynamic logId, {
+    required Map<String, dynamic> payload,
+    required String photoField,
+    required String photoPath,
+  }) async {
+    final fields = <String, String>{};
+    payload.forEach((key, value) {
+      if (value == null) return;
+      fields[key] = value is String ? value : value.toString();
+    });
+
+    final data = await postMultipart(
+      '/odometer-logs/$logId',
+      fields: fields,
+      fileField: photoField,
+      filePath: photoPath,
+      methodOverride: 'PUT',
+    );
     if (data is Map<String, dynamic>) return data;
     if (data is Map) return Map<String, dynamic>.from(data);
     return <String, dynamic>{};

@@ -44,7 +44,23 @@ extension OutboxStatusX on OutboxStatus {
   }
 }
 
-/// A single odometer reading stored in the local outbox awaiting upload.
+/// What an outbox row does to the server when it syncs.
+enum OutboxOp {
+  create, // new reading (POST to the trip's odometer-logs)
+  update, // edit of an already-synced reading (PUT /odometer-logs/{id})
+  delete, // removal of an already-synced reading (DELETE /odometer-logs/{id})
+}
+
+extension OutboxOpX on OutboxOp {
+  String get value => name;
+
+  static OutboxOp fromString(String? raw) => OutboxOp.values.firstWhere(
+    (op) => op.name == raw,
+    orElse: () => OutboxOp.create,
+  );
+}
+
+/// A single odometer change stored in the local outbox awaiting upload.
 class OutboxEntry {
   OutboxEntry({
     required this.id,
@@ -55,6 +71,8 @@ class OutboxEntry {
     required this.attempts,
     required this.createdAt,
     required this.updatedAt,
+    this.op = OutboxOp.create,
+    this.targetId,
     this.remoteId,
     this.lastError,
   });
@@ -67,6 +85,10 @@ class OutboxEntry {
   final int attempts;
   final DateTime createdAt;
   final DateTime updatedAt;
+  final OutboxOp op;
+
+  /// Server id of the log an update/delete applies to. Null for creates.
+  final String? targetId;
   final String? remoteId;
   final String? lastError;
 
@@ -90,6 +112,8 @@ class OutboxEntry {
       tripId: row['trip_id'].toString(),
       payload: payload,
       status: OutboxStatusX.fromString(row['status'] as String?),
+      op: OutboxOpX.fromString(row['op'] as String?),
+      targetId: row['target_id'] as String?,
       attempts: (row['attempts'] as int?) ?? 0,
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (row['created_at'] as int?) ?? 0,
@@ -110,7 +134,8 @@ class OdometerOutboxService {
   OdometerOutboxService._();
 
   static const String _dbName = 'sher_offline.db';
-  static const int _dbVersion = 1;
+  // v2: adds `op` / `target_id` so edits and deletes can be queued offline.
+  static const int _dbVersion = 2;
   static const String _table = 'odometer_outbox';
   static const int maxAttempts = 6;
 
@@ -125,9 +150,17 @@ class OdometerOutboxService {
   static Future<Database> _open() async {
     if (_db != null) return _db!;
     final dir = await getApplicationDocumentsDirectory();
-    final path = p.join(dir.path, _dbName);
-    _db = await openDatabase(
-      path,
+    _db = await openOutboxDatabase(p.join(dir.path, _dbName));
+    return _db!;
+  }
+
+  /// Opens (creating or migrating) the outbox database at [path]. Exposed so
+  /// tests can point the service at an in-memory database via [useDatabase].
+  static Future<Database> openOutboxDatabase(
+    String path, {
+    DatabaseFactory? factory,
+  }) {
+    final options = OpenDatabaseOptions(
       version: _dbVersion,
       onCreate: (db, version) async {
         await db.execute('''
@@ -137,6 +170,8 @@ class OdometerOutboxService {
             trip_id TEXT NOT NULL,
             payload TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending',
+            op TEXT NOT NULL DEFAULT 'create',
+            target_id TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
             remote_id TEXT,
             last_error TEXT,
@@ -149,9 +184,21 @@ class OdometerOutboxService {
         );
         await db.execute('CREATE INDEX idx_${_table}_trip ON $_table(trip_id)');
       },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          // Existing rows are all new readings, so `create` is correct.
+          await db.execute(
+            "ALTER TABLE $_table ADD COLUMN op TEXT NOT NULL DEFAULT 'create'",
+          );
+          await db.execute('ALTER TABLE $_table ADD COLUMN target_id TEXT');
+        }
+      },
     );
-    return _db!;
+    return (factory ?? databaseFactory).openDatabase(path, options: options);
   }
+
+  /// Replaces the database used by the service. Intended for tests only.
+  static void useDatabase(Database db) => _db = db;
 
   /// Enqueue a new odometer reading for trip [tripId]. The reading is queued
   /// immediately and will be uploaded by [OdometerSyncService] as soon as
@@ -178,6 +225,7 @@ class OdometerOutboxService {
       'trip_id': tripId.toString(),
       'payload': jsonEncode(taggedPayload),
       'status': OutboxStatus.pending.value,
+      'op': OutboxOp.create.value,
       'attempts': 0,
       'created_at': now,
       'updated_at': now,
@@ -195,6 +243,113 @@ class OdometerOutboxService {
       createdAt: DateTime.fromMillisecondsSinceEpoch(now),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(now),
     );
+  }
+
+  /// Queue an edit of the already-synced log [logId]. Repeated offline edits
+  /// of the same log collapse into one row so only the latest values upload.
+  static Future<void> enqueueUpdate({
+    required dynamic tripId,
+    required dynamic logId,
+    required Map<String, dynamic> payload,
+  }) async {
+    final db = await _open();
+    final targetId = logId.toString();
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final existing = await _changesFor(db, targetId);
+    // A row that is mid-upload must not be rewritten: the worker deletes it
+    // by id on success, which would silently drop the newer values.
+    final reusable = existing
+        .where(
+          (e) => e.op == OutboxOp.update && e.status != OutboxStatus.syncing,
+        )
+        .toList();
+    if (existing.any((e) => e.op == OutboxOp.delete)) {
+      throw StateError('This reading is already queued for deletion.');
+    }
+
+    if (reusable.isNotEmpty) {
+      final row = reusable.first;
+      final oldPhoto = row.payload['photo_path'];
+      if (oldPhoto is String && oldPhoto != payload['photo_path']) {
+        // Keep the earlier photo when this edit did not attach a new one.
+        if (payload['photo_path'] == null) {
+          payload = {...payload, 'photo_path': oldPhoto};
+        } else {
+          await discardPhoto(oldPhoto);
+        }
+      }
+      await db.update(
+        _table,
+        {
+          'payload': jsonEncode(payload),
+          'status': OutboxStatus.pending.value,
+          'attempts': 0,
+          'last_error': null,
+          'updated_at': now,
+        },
+        where: 'id = ?',
+        whereArgs: [row.id],
+      );
+    } else {
+      await db.insert(_table, {
+        'client_id': _uuid.v4(),
+        'trip_id': tripId.toString(),
+        'payload': jsonEncode(payload),
+        'status': OutboxStatus.pending.value,
+        'op': OutboxOp.update.value,
+        'target_id': targetId,
+        'attempts': 0,
+        'created_at': now,
+        'updated_at': now,
+      });
+    }
+    _notify();
+  }
+
+  /// Queue deletion of the already-synced log [logId]. Any edits still
+  /// waiting for that log are dropped, since they would be wasted uploads.
+  static Future<void> enqueueDelete({
+    required dynamic tripId,
+    required dynamic logId,
+  }) async {
+    final db = await _open();
+    final targetId = logId.toString();
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final existing = await _changesFor(db, targetId);
+    for (final e in existing) {
+      if (e.op == OutboxOp.update && e.status != OutboxStatus.syncing) {
+        await _deleteRow(db, e.id);
+      }
+    }
+    if (!existing.any((e) => e.op == OutboxOp.delete)) {
+      await db.insert(_table, {
+        'client_id': _uuid.v4(),
+        'trip_id': tripId.toString(),
+        'payload': '{}',
+        'status': OutboxStatus.pending.value,
+        'op': OutboxOp.delete.value,
+        'target_id': targetId,
+        'attempts': 0,
+        'created_at': now,
+        'updated_at': now,
+      });
+    }
+    _notify();
+  }
+
+  static Future<List<OutboxEntry>> _changesFor(
+    Database db,
+    String targetId,
+  ) async {
+    final rows = await db.query(
+      _table,
+      where: 'target_id = ? AND status != ?',
+      whereArgs: [targetId, OutboxStatus.synced.value],
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(OutboxEntry.fromRow).toList();
   }
 
   /// All pending or failed entries for [tripId]. Used to render unsynced
@@ -333,6 +488,11 @@ class OdometerOutboxService {
 
   static Future<void> delete(int id) async {
     final db = await _open();
+    await _deleteRow(db, id);
+    _notify();
+  }
+
+  static Future<void> _deleteRow(Database db, int id) async {
     // Best-effort: remove any attached photo so we don't leak files.
     final rows = await db.query(
       _table,
@@ -351,7 +511,6 @@ class OdometerOutboxService {
       } catch (_) {}
     }
     await db.delete(_table, where: 'id = ?', whereArgs: [id]);
-    _notify();
   }
 
   /// Used by tests; wipes the entire outbox.

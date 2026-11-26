@@ -126,7 +126,8 @@ class _VehicleAvailabilityScreenState extends State<VehicleAvailabilityScreen> {
       );
       if (start == null || end == null) continue;
 
-      final vehicleId = (raw['vehicle_id'] ?? raw['vehicleId'] ?? '').toString();
+      final vehicleId = (raw['vehicle_id'] ?? raw['vehicleId'] ?? '')
+          .toString();
       final nestedVehicle = raw['vehicle'];
       final vehicle = nestedVehicle is Map
           ? Map<String, dynamic>.from(nestedVehicle)
@@ -154,7 +155,10 @@ class _VehicleAvailabilityScreenState extends State<VehicleAvailabilityScreen> {
               vehicle['plateNo'] ??
               'Unknown',
           'vehicleMake':
-              vehicle['make'] ?? vehicle['vehicle_make'] ?? vehicle['brand'] ?? '',
+              vehicle['make'] ??
+              vehicle['vehicle_make'] ??
+              vehicle['brand'] ??
+              '',
           'vehicleModel': vehicle['model'] ?? vehicle['vehicle_model'] ?? '',
           'status': raw['status'] ?? 'Assigned',
           'bookingRef': lead['booking_ref'] ?? lead['bookingRef'] ?? '-',
@@ -398,14 +402,18 @@ class _VehicleAvailabilityScreenState extends State<VehicleAvailabilityScreen> {
 
   Widget _freeVehicleChip(Map<String, dynamic> vehicle) {
     final reg =
-        (vehicle['registration_no'] ?? vehicle['registrationNo'] ?? vehicle['plate_no'] ?? '-')
+        (vehicle['registration_no'] ??
+                vehicle['registrationNo'] ??
+                vehicle['plate_no'] ??
+                '-')
             .toString();
     final make = (vehicle['make'] ?? '').toString();
     final model = (vehicle['model'] ?? '').toString();
-    final label = [reg, make, model]
-        .where((part) => part.trim().isNotEmpty)
-        .join('  ')
-        .trim();
+    final label = [
+      reg,
+      make,
+      model,
+    ].where((part) => part.trim().isNotEmpty).join('  ').trim();
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -559,7 +567,9 @@ class _VehicleAvailabilityScreenState extends State<VehicleAvailabilityScreen> {
                               ),
                             ),
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 7),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                              ),
                               child: Text(
                                 _monthLabel(_calendarYear, _calendarMonth),
                                 style: const TextStyle(
@@ -632,11 +642,14 @@ class _VehicleAvailabilityScreenState extends State<VehicleAvailabilityScreen> {
                                 .toSet()
                                 .length;
                             final freeVehiclesCount =
-                                (_vehicles.length - bookedVehiclesCount)
-                                    .clamp(0, _vehicles.length);
+                                (_vehicles.length - bookedVehiclesCount).clamp(
+                                  0,
+                                  _vehicles.length,
+                                );
 
                             final isSelected = _selectedDateKey == dateKey;
-                            final isToday = _toDateKey(DateTime.now()) == dateKey;
+                            final isToday =
+                                _toDateKey(DateTime.now()) == dateKey;
 
                             final isFullyBooked =
                                 _vehicles.isNotEmpty &&
@@ -692,7 +705,8 @@ class _VehicleAvailabilityScreenState extends State<VehicleAvailabilityScreen> {
                                       ),
                                     ),
                                     Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
                                       children: [
                                         if (hasSomeBookings)
                                           Container(

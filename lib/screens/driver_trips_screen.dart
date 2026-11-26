@@ -759,7 +759,14 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> {
         : (trip['id'] ?? trip['safari_allocation_id'])?.toString();
     if (tripIdStr != null && tripIdStr.isNotEmpty) {
       for (final p in _outboxEntries) {
-        if (p.tripId == tripIdStr) odometerCount += 1;
+        if (p.tripId != tripIdStr) continue;
+        if (p.op == OutboxOp.create) {
+          odometerCount += 1;
+        } else if (p.op == OutboxOp.delete &&
+            p.status != OutboxStatus.failed &&
+            odometerCount > 0) {
+          odometerCount -= 1;
+        }
       }
     }
 
@@ -1255,9 +1262,20 @@ class _OdometerSheetState extends State<_OdometerSheet> {
     super.initState();
     _outboxSub = OdometerOutboxService.changes.listen((_) {
       if (!mounted) return;
-      _loadPending();
+      _onOutboxChanged();
     });
     _loadEntries();
+  }
+
+  /// When a queued row leaves the outbox (synced or discarded) the server
+  /// list is out of date, so refetch it; otherwise a just-synced reading
+  /// would vanish until the sheet is reopened.
+  Future<void> _onOutboxChanged() async {
+    final before = _pending.map((e) => e.id).toSet();
+    await _loadPending();
+    if (!mounted) return;
+    final after = _pending.map((e) => e.id).toSet();
+    if (before.difference(after).isNotEmpty) await _loadEntries();
   }
 
   @override
@@ -1342,6 +1360,36 @@ class _OdometerSheetState extends State<_OdometerSheet> {
     setState(() => _pending = pending);
   }
 
+  /// New readings waiting to upload (rendered as their own pending tiles).
+  List<OutboxEntry> get _pendingCreates =>
+      _pending.where((e) => e.op == OutboxOp.create).toList();
+
+  /// Queued edit/delete for each server log, keyed by log id.
+  Map<String, OutboxEntry> get _pendingChanges => {
+    for (final e in _pending)
+      if (e.op != OutboxOp.create && e.targetId != null) e.targetId!: e,
+  };
+
+  /// Server entries as the driver should see them: queued edits applied and
+  /// queued deletes hidden. Failed changes are not applied, so the tile shows
+  /// the server's values next to the failure and an undo action.
+  List<Map<String, dynamic>> get _visibleEntries {
+    final changes = _pendingChanges;
+    final result = <Map<String, dynamic>>[];
+    for (final e in _entries) {
+      final change = changes[e['id']?.toString()];
+      if (change == null || change.status == OutboxStatus.failed) {
+        result.add(e);
+      } else if (change.op == OutboxOp.update) {
+        final edits = Map<String, dynamic>.from(change.payload)
+          ..remove('photo_path');
+        result.add({...e, ...edits});
+      }
+      // Pending delete: hidden.
+    }
+    return result;
+  }
+
   /// True when at least one Fuel-Up record exists for this trip, either
   /// already on the server or sitting in the local outbox. The driver flow
   /// requires a Fuel entry to open the first tank cycle before any other
@@ -1357,10 +1405,10 @@ class _OdometerSheetState extends State<_OdometerSheet> {
       return type == 'fuel' && fill != 'extra';
     }
 
-    for (final e in _entries) {
+    for (final e in _visibleEntries) {
       if (isFullTankFuel(e)) return true;
     }
-    for (final p in _pending) {
+    for (final p in _pendingCreates) {
       if (isFullTankFuel(p.payload)) return true;
     }
     return false;
@@ -1388,14 +1436,14 @@ class _OdometerSheetState extends State<_OdometerSheet> {
       if (best == null || value > best!) best = value;
     }
 
-    for (final e in _entries) {
+    for (final e in _visibleEntries) {
       if (editingId != null && e['id'] == editingId) continue;
       if (editingClientId != null && e['client_id'] == editingClientId) {
         continue;
       }
       consider(toInt(e['odometer_reading'] ?? e['odometerReading']));
     }
-    for (final p in _pending) {
+    for (final p in _pendingCreates) {
       if (editingClientId != null &&
           p.payload['client_id'] == editingClientId) {
         continue;
@@ -1571,8 +1619,24 @@ class _OdometerSheetState extends State<_OdometerSheet> {
           ),
         );
       } else {
-        await ApiService.updateOdometerLog(_editingEntry!['id'], payload);
-        await _loadEntries();
+        // Edits are queued too, so drivers can correct a reading offline.
+        await OdometerOutboxService.enqueueUpdate(
+          tripId: widget.tripId,
+          logId: _editingEntry!['id'],
+          payload: payload,
+        );
+        _photoPath = null;
+        if (mounted) {
+          // ignore: use_build_context_synchronously
+          unawaited(context.read<OdometerSyncService>().flush());
+        }
+        await _loadPending();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Changes saved. They will sync when online.'),
+          ),
+        );
       }
       if (!mounted) return;
       _cancelEditor();
@@ -1618,8 +1682,14 @@ class _OdometerSheetState extends State<_OdometerSheet> {
     if (ok != true) return;
 
     try {
-      await ApiService.deleteOdometerLog(entry['id']);
-      await _loadEntries();
+      await OdometerOutboxService.enqueueDelete(
+        tripId: widget.tripId,
+        logId: entry['id'],
+      );
+      if (mounted) {
+        unawaited(context.read<OdometerSyncService>().flush());
+      }
+      await _loadPending();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -1739,7 +1809,7 @@ class _OdometerSheetState extends State<_OdometerSheet> {
                 ? const Center(
                     child: CircularProgressIndicator(color: Color(kGoldColor)),
                   )
-                : (_entries.isEmpty && _pending.isEmpty)
+                : (_visibleEntries.isEmpty && _pendingCreates.isEmpty)
                 ? Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -1931,8 +2001,9 @@ class _OdometerSheetState extends State<_OdometerSheet> {
 
     // Normalize both sources into a single list of items we can sort.
     final items = <_TimelineItem>[];
-    for (var i = 0; i < _entries.length; i++) {
-      final e = _entries[i];
+    final entries = _visibleEntries;
+    for (var i = 0; i < entries.length; i++) {
+      final e = entries[i];
       items.add(
         _TimelineItem(
           isPending: false,
@@ -1945,7 +2016,7 @@ class _OdometerSheetState extends State<_OdometerSheet> {
         ),
       );
     }
-    for (final p in _pending) {
+    for (final p in _pendingCreates) {
       items.add(
         _TimelineItem(
           isPending: true,
@@ -2615,6 +2686,7 @@ class _OdometerSheetState extends State<_OdometerSheet> {
         : entryType.toString();
     final remotePhotoUrl = _resolveRemotePhotoUrl(entry);
     final hasPhoto = remotePhotoUrl != null;
+    final queuedChange = _pendingChanges[entry['id']?.toString()];
 
     IconData typeIcon;
     Color typeColor;
@@ -2683,6 +2755,7 @@ class _OdometerSheetState extends State<_OdometerSheet> {
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
+                if (queuedChange != null) _queuedChangeNote(queuedChange),
               ],
             ),
           ),
@@ -2749,6 +2822,53 @@ class _OdometerSheetState extends State<_OdometerSheet> {
                   ),
                 ),
               ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Status line under a synced reading that has an edit/delete queued.
+  /// A failed change offers Undo, which drops it from the outbox.
+  Widget _queuedChangeNote(OutboxEntry change) {
+    final failed = change.status == OutboxStatus.failed;
+    final color = failed ? const Color(0xFFDC2626) : const Color(0xFFD97706);
+    final action = change.op == OutboxOp.delete ? 'Delete' : 'Edit';
+    final text = failed
+        ? '$action failed: ${change.lastError ?? 'unknown error'}'
+        : '$action waiting to sync';
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        children: [
+          Icon(
+            failed ? Icons.error_outline : Icons.cloud_upload_outlined,
+            size: 12,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(color: color, fontSize: 11),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (failed)
+            GestureDetector(
+              onTap: () => OdometerOutboxService.delete(change.id),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: Text(
+                  'Undo',
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
             ),
         ],
       ),
@@ -2830,8 +2950,8 @@ class _OdometerSheetState extends State<_OdometerSheet> {
     if (failed > 0 && waiting > 0) {
       return '$waiting waiting · $failed failed';
     }
-    if (failed > 0) return '$failed reading(s) failed to sync';
-    return '$waiting reading(s) waiting to sync';
+    if (failed > 0) return '$failed change(s) failed to sync';
+    return '$waiting change(s) waiting to sync';
   }
 
   Widget _pendingTile(OutboxEntry entry, ThemeData theme) {

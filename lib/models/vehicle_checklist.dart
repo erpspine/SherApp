@@ -77,6 +77,9 @@ class VehicleChecklist {
   List<ChecklistItem> items;
   String remarks;
   List<String> imagePaths; // Local file paths of images
+  /// Base64-encoded PNG of the driver's signature, or null when the driver
+  /// did not (re-)sign in this session.
+  final String? driverSignatureBase64;
 
   VehicleChecklist({
     required this.type,
@@ -87,6 +90,7 @@ class VehicleChecklist {
     this.items = const [],
     this.remarks = '',
     this.imagePaths = const [],
+    this.driverSignatureBase64,
   });
 
   Map<String, dynamic> toJson() {
@@ -117,6 +121,8 @@ class VehicleChecklist {
       'items': items.map((item) => item.toJson()).toList(),
       'remarks': remarks,
       'images': [],
+      if (driverSignatureBase64 != null)
+        'driver_signature': 'data:image/png;base64,$driverSignatureBase64',
     };
   }
 }

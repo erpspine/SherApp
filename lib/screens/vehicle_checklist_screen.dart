@@ -9,6 +9,7 @@ import 'dart:io';
 import '../config/app_config.dart';
 import '../models/vehicle_checklist.dart';
 import '../services/api_service.dart';
+import '../widgets/signature_pad.dart';
 
 List<String> _extractInspectionImageUrls(Map<String, dynamic> source) {
   final urls = <String>[];
@@ -112,9 +113,10 @@ List<String> _extractInspectionImageUrls(Map<String, dynamic> source) {
       addUrl(map['file_path']);
 
       // Traverse all nested values so wrapper keys like inspection/payload/meta are supported.
-      for (final nested in map.values) {
-        if (nested != null) {
-          collect(nested);
+      // The driver signature is shown separately, never as an inspection photo.
+      for (final entry in map.entries) {
+        if (entry.value != null && !_isSignatureKey(entry.key)) {
+          collect(entry.value);
         }
       }
     }
@@ -122,6 +124,39 @@ List<String> _extractInspectionImageUrls(Map<String, dynamic> source) {
 
   collect(source);
   return urls;
+}
+
+bool _isSignatureKey(String key) {
+  final normalized = key.replaceAll('_', '').toLowerCase();
+  return normalized.startsWith('driversignature');
+}
+
+/// Absolute URL of the stored driver signature, or null if not signed.
+String? _driverSignatureUrl(Map<String, dynamic> source) {
+  for (final key in const [
+    'driverSignatureUrl',
+    'driver_signature_url',
+    'driverSignature',
+    'driver_signature_path',
+  ]) {
+    final raw = (source[key] ?? '').toString().trim().replaceAll('\\', '/');
+    if (raw.isEmpty) continue;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (raw.startsWith('/storage/')) return '$kBackendOrigin$raw';
+    if (raw.startsWith('storage/')) return '$kBackendOrigin/$raw';
+    final trimmed = raw.startsWith('/') ? raw.substring(1) : raw;
+    return '$kBackendOrigin/storage/$trimmed';
+  }
+  return null;
+}
+
+String _formatSignedAt(dynamic raw) {
+  final parsed = DateTime.tryParse((raw ?? '').toString());
+  if (parsed == null) return '';
+  final local = parsed.toLocal();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${local.year}-${two(local.month)}-${two(local.day)} '
+      '${two(local.hour)}:${two(local.minute)}';
 }
 
 Future<Map<String, String>?> _inspectionImageHeaders() async {
@@ -432,6 +467,9 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
       final items = _inspectionItems(details);
       final remarks = (details['remarks'] ?? details['notes'] ?? '').toString();
       final imageUrls = _extractInspectionImageUrls(merged);
+      final signatureUrl = _driverSignatureUrl(merged);
+      final driverName = (merged['driverName'] ?? '').toString();
+      final signedAt = _formatSignedAt(merged['driverSignedAt']);
       final leadName =
           (lead?['client_company'] ?? lead?['clientCompany'] ?? 'Lead')
               .toString();
@@ -825,6 +863,65 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                               },
                             ),
                           ],
+                          const SizedBox(height: 16),
+                          Text(
+                            'Driver Signature',
+                            style: TextStyle(
+                              color: theme.colorScheme.onSurface,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: theme.colorScheme.outline.withOpacity(
+                                  0.3,
+                                ),
+                              ),
+                            ),
+                            child: signatureUrl == null
+                                ? Text(
+                                    'Not signed',
+                                    style: TextStyle(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        height: 110,
+                                        width: double.infinity,
+                                        child: _InspectionImageTile(
+                                          url: signatureUrl,
+                                          headers: imageHeaders,
+                                          fit: BoxFit.contain,
+                                        ),
+                                      ),
+                                      const Divider(height: 18),
+                                      Text(
+                                        [
+                                          if (driverName.isNotEmpty) driverName,
+                                          if (signedAt.isNotEmpty)
+                                            'Signed $signedAt',
+                                        ].join(' · '),
+                                        style: TextStyle(
+                                          color: theme
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
                         ],
                       ),
                     ),
@@ -1468,6 +1565,15 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   Map<int, Map<String, dynamic>> _vehiclesById = {};
   List<Map<String, dynamic>> _leadVehicles = [];
   Map<String, String> _groupNameByLeadId = {};
+
+  // Lookups derived from the lists above. The lead picker checks every
+  // lead/vehicle against every inspection and allocation on each rebuild;
+  // scanning the raw lists made the form sluggish on tablets once the
+  // history grew, so these are rebuilt only when the source data changes.
+  Set<String> _inspectionKeys = const {};
+  Map<int, List<Map<String, dynamic>>> _allocatedVehiclesByLeadId = const {};
+  Map<int, Map<String, dynamic>> _latestAllocationVehicleByLeadId = const {};
+  List<Map<String, dynamic>>? _availableLeadsCache;
   bool _leadLoading = true;
   bool _checklistLoading = true;
   bool _vehicleLoading = false;
@@ -1482,6 +1588,12 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   List<String> _existingImageUrls = [];
   List<String> _imagePaths = [];
   List<Map<String, dynamic>> _submittedItems = const [];
+
+  /// Signature drawn in this session (PNG). Null until the driver signs.
+  Uint8List? _signaturePng;
+
+  /// Signature already stored on the server when editing an inspection.
+  String? _existingSignatureUrl;
 
   final _remarksCtrl = TextEditingController();
   final _odometerCtrl = TextEditingController();
@@ -1551,6 +1663,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
                 '')
             .toString();
     _existingImageUrls = _extractInspectionImageUrls(initial);
+    _existingSignatureUrl = _driverSignatureUrl(initial);
 
     _submittedItems = _extractSubmittedItems(initial);
   }
@@ -1723,6 +1836,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
           _leads = data;
           _allocations = [...safariAllocations, ...leaseAllocations];
           _vehiclesById = vehiclesById;
+          _rebuildAllocationIndex();
           _groupNameByLeadId = groupMap;
           if (matchedLead != null) {
             _selectedLead = matchedLead;
@@ -1751,12 +1865,76 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
 
       setState(() {
         _existingInspections = data;
+        _rebuildInspectionIndex();
       });
 
       if (_selectedLead != null) {
         _refreshLeadVehicles(preserveSelection: true);
       }
     } catch (_) {}
+  }
+
+  String _inspectionIndexKey(String type, String leadKey, String vehicleKey) =>
+      '$type|$leadKey|$vehicleKey';
+
+  /// Indexes submitted inspections by type, lead and vehicle. The inspection
+  /// being edited is left out so it does not block its own lead/vehicle.
+  void _rebuildInspectionIndex() {
+    final keys = <String>{};
+    for (final inspection in _existingInspections) {
+      if (_isEditMode &&
+          _inspectionIdValue(inspection) == widget.inspectionId) {
+        continue;
+      }
+      final leadKey = _inspectionLeadKey(inspection);
+      final vehicleKey = _inspectionVehicleKey(inspection);
+      if (leadKey.isEmpty || vehicleKey.isEmpty) continue;
+      keys.add(
+        _inspectionIndexKey(
+          _inspectionTypeValue(inspection),
+          leadKey,
+          vehicleKey,
+        ),
+      );
+    }
+    _inspectionKeys = keys;
+    _availableLeadsCache = null;
+  }
+
+  /// Indexes allocation vehicles by lead id. Allocations are walked in order,
+  /// so the "latest" entry is the last allocation that resolves a vehicle.
+  void _rebuildAllocationIndex() {
+    final byLead = <int, List<Map<String, dynamic>>>{};
+    final latest = <int, Map<String, dynamic>>{};
+    for (final raw in _allocations) {
+      if (raw is! Map) continue;
+      final leadId = int.tryParse(
+        (raw['lead_id'] ?? raw['leadId'] ?? '').toString(),
+      );
+      if (leadId == null) continue;
+
+      final extracted = _extractVehicle(raw);
+      if (extracted != null) {
+        byLead.putIfAbsent(leadId, () => []).add(extracted);
+      }
+
+      final embedded = raw['vehicle'];
+      Map<String, dynamic>? resolved;
+      if (embedded is Map) {
+        resolved = embedded is Map<String, dynamic>
+            ? embedded
+            : Map<String, dynamic>.from(embedded);
+      } else {
+        final vehicleId = int.tryParse(
+          (raw['vehicle_id'] ?? raw['vehicleId'] ?? '').toString(),
+        );
+        resolved = vehicleId == null ? null : _vehiclesById[vehicleId];
+      }
+      if (resolved != null) latest[leadId] = resolved;
+    }
+    _allocatedVehiclesByLeadId = byLead;
+    _latestAllocationVehicleByLeadId = latest;
+    _availableLeadsCache = null;
   }
 
   Future<void> _loadChecklistDefinitions() async {
@@ -2256,30 +2434,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       (lead['id'] ?? lead['lead_id'] ?? '').toString(),
     );
     if (leadId == null) return null;
-
-    for (final raw in _allocations.reversed) {
-      if (raw is! Map) continue;
-      final allocation = Map<String, dynamic>.from(raw);
-      final allocationLeadId = int.tryParse(
-        (allocation['lead_id'] ?? allocation['leadId'] ?? '').toString(),
-      );
-      if (allocationLeadId != leadId) continue;
-
-      final embeddedVehicle = allocation['vehicle'];
-      if (embeddedVehicle is Map<String, dynamic>) return embeddedVehicle;
-      if (embeddedVehicle is Map) {
-        return Map<String, dynamic>.from(embeddedVehicle);
-      }
-
-      final vehicleId = int.tryParse(
-        (allocation['vehicle_id'] ?? allocation['vehicleId'] ?? '').toString(),
-      );
-      if (vehicleId != null && _vehiclesById.containsKey(vehicleId)) {
-        return _vehiclesById[vehicleId];
-      }
-    }
-
-    return null;
+    return _latestAllocationVehicleByLeadId[leadId];
   }
 
   List<Map<String, dynamic>> _vehiclesFromLead(Map<String, dynamic> lead) {
@@ -2326,25 +2481,13 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       addCandidate(lead[key]);
     }
 
-    final allocatedVehicles = <Map<String, dynamic>>[];
     final leadId = int.tryParse(
       (lead['id'] ?? lead['lead_id'] ?? '').toString(),
     );
-    if (leadId != null) {
-      for (final raw in _allocations) {
-        if (raw is! Map) continue;
-        final allocation = Map<String, dynamic>.from(raw);
-        final allocationLeadId = int.tryParse(
-          (allocation['lead_id'] ?? allocation['leadId'] ?? '').toString(),
-        );
-        if (allocationLeadId != leadId) continue;
-
-        final vehicle = _extractVehicle(allocation);
-        if (vehicle != null) {
-          allocatedVehicles.add(vehicle);
-        }
-      }
-    }
+    final allocatedVehicles = leadId == null
+        ? const <Map<String, dynamic>>[]
+        : (_allocatedVehiclesByLeadId[leadId] ??
+              const <Map<String, dynamic>>[]);
 
     return _mergeVehicleLists(vehicles, allocatedVehicles);
   }
@@ -2500,20 +2643,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       return !hasPre || hasPost;
     }
 
-    for (final inspection in _existingInspections) {
-      if (_inspectionTypeValue(inspection) != _checklistType) continue;
-      if (_inspectionLeadKey(inspection) != leadKey) continue;
-      if (_inspectionVehicleKey(inspection) != vehicleKey) continue;
-
-      if (_isEditMode &&
-          _inspectionIdValue(inspection) == widget.inspectionId) {
-        continue;
-      }
-
-      return true;
-    }
-
-    return false;
+    return _hasInspectionFor(lead, vehicle, _checklistType);
   }
 
   bool _hasInspectionFor(
@@ -2524,21 +2654,9 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     final leadKey = _leadKey(lead);
     final vehicleKey = _vehicleKey(vehicle);
     if (leadKey.isEmpty || vehicleKey.isEmpty) return false;
-
-    for (final inspection in _existingInspections) {
-      if (_inspectionTypeValue(inspection) != type) continue;
-      if (_inspectionLeadKey(inspection) != leadKey) continue;
-      if (_inspectionVehicleKey(inspection) != vehicleKey) continue;
-
-      if (_isEditMode &&
-          _inspectionIdValue(inspection) == widget.inspectionId) {
-        continue;
-      }
-
-      return true;
-    }
-
-    return false;
+    return _inspectionKeys.contains(
+      _inspectionIndexKey(type, leadKey, vehicleKey),
+    );
   }
 
   bool _canCreatePostForSelection() {
@@ -2600,7 +2718,9 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   }
 
   List<Map<String, dynamic>> _availableLeadOptions() {
-    return _leadOptions().where(_leadHasPendingChecklist).toList();
+    return _availableLeadsCache ??= _leadOptions()
+        .where(_leadHasPendingChecklist)
+        .toList(growable: false);
   }
 
   bool _leadHasPendingChecklist(Map<String, dynamic> lead) {
@@ -2891,6 +3011,14 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       return;
     }
 
+    // The driver signs once the checklist itself is complete. When editing an
+    // inspection that was already signed, the stored signature is kept unless
+    // the driver chose to re-sign.
+    if (_signaturePng == null && _existingSignatureUrl == null) {
+      final signed = await _captureDriverSignature();
+      if (!signed || !mounted) return;
+    }
+
     setState(() => _submitting = true);
 
     try {
@@ -2903,6 +3031,9 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         items: _items,
         remarks: _remarksCtrl.text,
         imagePaths: _imagePaths,
+        driverSignatureBase64: _signaturePng == null
+            ? null
+            : base64Encode(_signaturePng!),
       );
 
       int inspectionId;
@@ -3315,12 +3446,97 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 22),
+                  _sectionHeading(theme, 'Driver Signature'),
+                  const SizedBox(height: 10),
+                  _buildSignatureCard(theme),
                   const SizedBox(height: 90),
                 ],
               ),
             ),
           ),
           _buildFooter(theme),
+        ],
+      ),
+    );
+  }
+
+  /// Opens the full-screen signature pad. Returns true once the driver has
+  /// confirmed a signature.
+  Future<bool> _captureDriverSignature() async {
+    final okCount = _items.where((i) => i.status == 'OK').length;
+    final nokCount = _items.where((i) => i.status == 'NOK').length;
+    final plate =
+        (_selectedVehicle?['plate_no'] ?? _selectedVehicle?['plateNo'] ?? '')
+            .toString();
+
+    final png = await Navigator.of(context).push<Uint8List>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _DriverSignatureScreen(
+          checklistLabel: checklistTypeLabel(_checklistType),
+          vehiclePlate: plate,
+          okCount: okCount,
+          nokCount: nokCount,
+        ),
+      ),
+    );
+
+    if (png == null || !mounted) return false;
+    setState(() => _signaturePng = png);
+    return true;
+  }
+
+  Widget _buildSignatureCard(ThemeData theme) {
+    final hasNew = _signaturePng != null;
+    final hasExisting = !hasNew && _existingSignatureUrl != null;
+
+    Widget preview;
+    if (hasNew) {
+      preview = Image.memory(_signaturePng!, fit: BoxFit.contain);
+    } else if (hasExisting) {
+      preview = _InspectionImageTile(
+        url: _existingSignatureUrl!,
+        headers: _imageHeaders,
+        fit: BoxFit.contain,
+      );
+    } else {
+      preview = Center(
+        child: Text(
+          'The driver will sign with the pen when you save.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: hasNew || hasExisting
+              ? const Color(kTealColor).withOpacity(0.35)
+              : theme.colorScheme.outline.withOpacity(0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(height: 110, child: preview),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _submitting ? null : _captureDriverSignature,
+            icon: const Icon(Icons.draw_outlined),
+            label: Text(hasNew || hasExisting ? 'Re-sign' : 'Sign now'),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -3404,7 +3620,6 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
 
   void _showLeadSearchSheet() {
     final allLeads = _availableLeadOptions();
-    final searchCtrl = TextEditingController();
     const resultLimit = 60;
     final searchableLeads = allLeads
         .map((lead) => (lead: lead, text: _leadLabel(lead).toLowerCase()))
@@ -3416,8 +3631,11 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        return StatefulBuilder(
+      // The sheet owns its search controller: the route keeps rebuilding
+      // during the close animation, so disposing when the future completes
+      // (on pop) crashed with "TextEditingController used after disposed".
+      builder: (ctx) => _OwnedTextController(
+        builder: (ctx, searchCtrl) => StatefulBuilder(
           builder: (ctx, setSheetState) {
             void onSearch(String query) {
               debounce?.cancel();
@@ -3580,13 +3798,10 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
               },
             );
           },
-        );
-      },
+        ),
+      ),
     );
-    sheet.whenComplete(() {
-      debounce?.cancel();
-      searchCtrl.dispose();
-    });
+    sheet.whenComplete(() => debounce?.cancel());
   }
 
   Widget _buildLeadDropdown(ThemeData theme) {
@@ -4664,5 +4879,178 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
       return Icons.tire_repair_outlined;
     }
     return Icons.fact_check_outlined;
+  }
+}
+
+/// Owns a [TextEditingController] for the lifetime of its subtree, so a
+/// modal route's controller is disposed only after the route is removed.
+class _OwnedTextController extends StatefulWidget {
+  const _OwnedTextController({required this.builder});
+
+  final Widget Function(BuildContext context, TextEditingController controller)
+  builder;
+
+  @override
+  State<_OwnedTextController> createState() => _OwnedTextControllerState();
+}
+
+class _OwnedTextControllerState extends State<_OwnedTextController> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _controller);
+}
+
+/// Full-screen page where the driver signs with the stylus after completing
+/// the checklist. Pops with the PNG bytes, or null if cancelled.
+class _DriverSignatureScreen extends StatefulWidget {
+  const _DriverSignatureScreen({
+    required this.checklistLabel,
+    required this.vehiclePlate,
+    required this.okCount,
+    required this.nokCount,
+  });
+
+  final String checklistLabel;
+  final String vehiclePlate;
+  final int okCount;
+  final int nokCount;
+
+  @override
+  State<_DriverSignatureScreen> createState() => _DriverSignatureScreenState();
+}
+
+class _DriverSignatureScreenState extends State<_DriverSignatureScreen> {
+  final _controller = SignatureController();
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onChanged);
+  }
+
+  void _onChanged() => setState(() {});
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    if (_controller.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    final png = await _controller.toPngBytes();
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (png == null) return;
+    Navigator.of(context).pop(png);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final vehicle = widget.vehiclePlate.isEmpty
+        ? 'this vehicle'
+        : widget.vehiclePlate;
+    final issueWord = widget.nokCount == 1 ? 'issue' : 'issues';
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF1F5F9),
+      appBar: AppBar(
+        title: const Text('Driver Signature'),
+        actions: [
+          IconButton(
+            tooltip: 'Undo last stroke',
+            onPressed: _controller.isEmpty ? null : _controller.undo,
+            icon: const Icon(Icons.undo),
+          ),
+          TextButton.icon(
+            onPressed: _controller.isEmpty ? null : _controller.clear,
+            icon: const Icon(Icons.delete_sweep_outlined),
+            label: const Text('Clear'),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'I confirm the ${widget.checklistLabel} checklist for $vehicle '
+                'is accurate: ${widget.okCount} OK, ${widget.nokCount} $issueWord.',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: theme.colorScheme.outline.withOpacity(0.4),
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SignaturePad(controller: _controller),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: ElevatedButton.icon(
+                      onPressed: _controller.isEmpty || _saving
+                          ? null
+                          : _confirm,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: const Text('Confirm Signature'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(kGoldColor),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        textStyle: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 17,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

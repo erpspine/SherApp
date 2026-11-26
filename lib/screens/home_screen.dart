@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/permission_gate.dart';
 import 'dashboard_screen.dart';
+import 'fuel_consumption_screen.dart';
+import 'fuel_management_screen.dart';
 import 'fuel_requisitions_screen.dart';
 import 'long_term_leasing_screen.dart';
 import 'lease_calendar_screen.dart';
@@ -48,6 +51,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _selectedIndex = 0;
   late final Future<Map<String, dynamic>?> _profileFuture = _resolveProfile();
+  late final Future<PackageInfo> _packageInfoFuture =
+      PackageInfo.fromPlatform();
 
   Future<Map<String, dynamic>?> _resolveProfile() async {
     try {
@@ -138,6 +143,18 @@ class _HomeScreenState extends State<HomeScreen> {
       permission: 'fuel-requisitions.view',
     ),
     _MenuItem(
+      title: 'Fuel Management',
+      icon: Icons.local_gas_station,
+      screenBuilder: () => const FuelManagementScreen(),
+      permission: 'odometer-logs.view',
+    ),
+    _MenuItem(
+      title: 'Fuel Consumption',
+      icon: Icons.insights_outlined,
+      screenBuilder: () => const FuelConsumptionScreen(),
+      permission: 'odometer-logs.view',
+    ),
+    _MenuItem(
       title: 'Job Cards',
       icon: Icons.checklist_outlined,
       screenBuilder: () => JobCardsScreen(),
@@ -164,34 +181,44 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   ];
 
+  /// Menu titles targeted by the first three bottom-nav slots. Resolved by
+  /// title so reordering `_menuItems` cannot break the bottom bar.
+  static const _bottomNavTitles = ['Dashboard', 'Vehicles', 'Job Cards'];
+
+  int _menuIndexOf(String title) =>
+      _menuItems.indexWhere((item) => item.title == title);
+
   int _navIndexForScreen(int screenIndex) {
-    switch (screenIndex) {
-      case 0:
-        return 0; // Home
-      case 8:
-        return 1; // Fleet
-      case 12:
-        return 2; // Job Cards
-      default:
-        return 3; // More
+    for (var i = 0; i < _bottomNavTitles.length; i++) {
+      if (_menuIndexOf(_bottomNavTitles[i]) == screenIndex) return i;
     }
+    return _bottomNavTitles.length; // More
   }
 
   void _onBottomNavTap(int navIndex) {
-    switch (navIndex) {
-      case 0:
-        setState(() => _selectedIndex = 0);
-        break;
-      case 1:
-        setState(() => _selectedIndex = 8);
-        break;
-      case 2:
-        setState(() => _selectedIndex = 12);
-        break;
-      case 3:
-        _scaffoldKey.currentState?.openDrawer();
-        break;
+    if (navIndex >= _bottomNavTitles.length) {
+      _scaffoldKey.currentState?.openDrawer();
+      return;
     }
+    final target = _menuIndexOf(_bottomNavTitles[navIndex]);
+    if (target >= 0) setState(() => _selectedIndex = target);
+  }
+
+  static String _displayName(Map<String, dynamic>? user) =>
+      (user?['name'] ?? user?['full_name'] ?? user?['email'] ?? 'User')
+          .toString();
+
+  static String _initialsFromName(String value) {
+    final parts = value
+        .split(RegExp(r'\s+'))
+        .where((p) => p.trim().isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'U';
+    if (parts.length == 1) {
+      final s = parts.first.trim();
+      return s.substring(0, s.length >= 2 ? 2 : 1).toUpperCase();
+    }
+    return (parts[0][0] + parts[1][0]).toUpperCase();
   }
 
   @override
@@ -213,15 +240,18 @@ class _HomeScreenState extends State<HomeScreen> {
               actions: [
                 Container(
                   margin: const EdgeInsets.only(right: 12),
-                  child: CircleAvatar(
-                    radius: 18,
-                    backgroundColor: Theme.of(context).colorScheme.secondary,
-                    child: const Text(
-                      'U',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
+                  child: FutureBuilder<Map<String, dynamic>?>(
+                    future: _profileFuture,
+                    builder: (context, snapshot) => CircleAvatar(
+                      radius: 18,
+                      backgroundColor: Theme.of(context).colorScheme.secondary,
+                      child: Text(
+                        _initialsFromName(_displayName(snapshot.data)),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
                       ),
                     ),
                   ),
@@ -435,13 +465,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              Text(
-                'App Version 1.0.0',
-                style: TextStyle(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
+              FutureBuilder<PackageInfo>(
+                future: _packageInfoFuture,
+                builder: (context, snapshot) {
+                  final info = snapshot.data;
+                  return Text(
+                    info == null
+                        ? 'App Version'
+                        : 'App Version ${info.version} (${info.buildNumber})',
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -501,27 +539,9 @@ class _HomeScreenState extends State<HomeScreen> {
       future: _profileFuture,
       builder: (context, snapshot) {
         final user = snapshot.data;
-        final name =
-            (user?['name'] ?? user?['full_name'] ?? user?['email'] ?? 'User')
-                .toString();
+        final name = _displayName(user);
         final email = (user?['email'] ?? '').toString();
-
-        String initialsFromName(String value) {
-          final parts = value
-              .split(RegExp(r'\s+'))
-              .where((p) => p.trim().isNotEmpty)
-              .toList();
-          if (parts.isEmpty) return 'U';
-          if (parts.length == 1) {
-            final s = parts.first.trim();
-            return s.isEmpty
-                ? 'U'
-                : s.substring(0, s.length >= 2 ? 2 : 1).toUpperCase();
-          }
-          return (parts[0][0] + parts[1][0]).toUpperCase();
-        }
-
-        final initials = initialsFromName(name);
+        final initials = _initialsFromName(name);
 
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

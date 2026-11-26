@@ -129,16 +129,39 @@ class OdometerSyncService with WidgetsBindingObserver {
       // plain JSON endpoint.
       final payload = Map<String, dynamic>.from(entry.payload);
       final photoPath = payload.remove('photo_path');
+      final hasPhoto = photoPath is String && photoPath.isNotEmpty;
       Map<String, dynamic> response;
-      if (photoPath is String && photoPath.isNotEmpty) {
-        response = await ApiService.createOdometerLogMultipart(
-          entry.tripId,
-          payload: payload,
-          photoField: 'photo',
-          photoPath: photoPath,
-        );
-      } else {
-        response = await ApiService.createOdometerLog(entry.tripId, payload);
+      switch (entry.op) {
+        case OutboxOp.create:
+          response = hasPhoto
+              ? await ApiService.createOdometerLogMultipart(
+                  entry.tripId,
+                  payload: payload,
+                  photoField: 'photo',
+                  photoPath: photoPath,
+                )
+              : await ApiService.createOdometerLog(entry.tripId, payload);
+          break;
+        case OutboxOp.update:
+          response = hasPhoto
+              ? await ApiService.updateOdometerLogMultipart(
+                  entry.targetId,
+                  payload: payload,
+                  photoField: 'photo',
+                  photoPath: photoPath,
+                )
+              : await ApiService.updateOdometerLog(entry.targetId, payload);
+          break;
+        case OutboxOp.delete:
+          try {
+            await ApiService.deleteOdometerLog(entry.targetId);
+          } on ApiException catch (e) {
+            // Already gone on the server (e.g. removed from the web app):
+            // the driver's intent is satisfied.
+            if (e.statusCode != 404) rethrow;
+          }
+          response = const <String, dynamic>{};
+          break;
       }
 
       // Server may echo the new resource id under common keys.
@@ -152,7 +175,7 @@ class OdometerSyncService with WidgetsBindingObserver {
       await OdometerOutboxService.markSynced(entry.id, remoteId: remoteId);
       // Clean up the on-device photo once it has been delivered to the
       // server; we do not need a local copy after that.
-      if (photoPath is String && photoPath.isNotEmpty) {
+      if (hasPhoto) {
         await OdometerOutboxService.discardPhoto(photoPath);
       }
     } on ApiException catch (e) {
