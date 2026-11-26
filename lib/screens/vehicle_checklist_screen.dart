@@ -1645,6 +1645,10 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
   List<Map<String, dynamic>> _leadVehicles = [];
   Map<String, String> _groupNameByLeadId = {};
 
+  /// Driver/guide assigned on the safari (or lease) allocation, keyed by
+  /// `leadId|vehicleId` (lease leads use the `lease:<id>` lead id).
+  Map<String, String> _driverNameByLeadVehicle = {};
+
   // Lookups derived from the lists above. The lead picker checks every
   // lead/vehicle against every inspection and allocation on each rebuild;
   // scanning the raw lists made the form sluggish on tablets once the
@@ -1852,6 +1856,12 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
 
       final data = <dynamic>[];
       final groupMap = <String, String>{};
+      final driverNames = <String, String>{};
+      String? driverNameOf(Map<String, dynamic> allocation) {
+        final driver = allocation['driver'];
+        final name = driver is Map ? (driver['name'] ?? '').toString() : '';
+        return name.trim().isEmpty ? null : name.trim();
+      }
       final seenLeadIds = <String>{};
       final leadsById = <String, Map<String, dynamic>>{};
       final vehiclesById = <int, Map<String, dynamic>>{};
@@ -1877,6 +1887,10 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
           lead['vehicles'] = [vehicleMap];
           final vehicleId = int.tryParse((vehicleMap['id'] ?? '').toString());
           if (vehicleId != null) vehiclesById[vehicleId] = vehicleMap;
+          final driverName = driverNameOf(allocation);
+          if (vehicleId != null && driverName != null) {
+            driverNames['$leadId|$vehicleId'] = driverName;
+          }
         }
         if (seenLeadIds.add(leadId)) {
           lead['safari_allocations'] = [allocation];
@@ -1910,6 +1924,10 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
         final vehicleMap = Map<String, dynamic>.from(vehicle);
         final vehicleId = int.tryParse((vehicleMap['id'] ?? '').toString());
         if (vehicleId != null) vehiclesById[vehicleId] = vehicleMap;
+        final leaseDriverName = driverNameOf(allocation);
+        if (vehicleId != null && leaseDriverName != null) {
+          driverNames['lease:$allocationId|$vehicleId'] = leaseDriverName;
+        }
         data.add(<String, dynamic>{
           'id': 'lease:$allocationId',
           'leaseAllocationId': allocationId,
@@ -1947,6 +1965,7 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
           _vehiclesById = vehiclesById;
           _rebuildAllocationIndex();
           _groupNameByLeadId = groupMap;
+          _driverNameByLeadVehicle = driverNames;
           if (matchedLead != null) {
             _selectedLead = matchedLead;
           }
@@ -3584,9 +3603,24 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
     );
   }
 
+  /// The driver/guide assigned on the selected safari/lease and vehicle.
+  String? _assignedDriverName() {
+    final leadId = (_selectedLead?['id'] ?? _selectedLead?['lead_id'] ?? '')
+        .toString();
+    final vehicleId =
+        (_selectedVehicle?['id'] ??
+                _selectedVehicle?['vehicle_id'] ??
+                _selectedVehicle?['vehicleId'] ??
+                '')
+            .toString();
+    if (leadId.isEmpty || vehicleId.isEmpty) return null;
+    return _driverNameByLeadVehicle['$leadId|$vehicleId'];
+  }
+
   /// Opens the signature pad for the driver/guide. Returns true once they
   /// have confirmed a signature and their name.
   Future<bool> _captureDriverSignature() async {
+    final assigned = _assignedDriverName();
     final okCount = _items.where((i) => i.status == 'OK').length;
     final nokCount = _items.where((i) => i.status == 'NOK').length;
     final plate =
@@ -3602,7 +3636,11 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
           '$vehicle is accurate: $okCount OK, $nokCount '
           '${nokCount == 1 ? 'issue' : 'issues'}.',
       nameLabel: 'Driver/Guide name',
-      initialName: _driverName ?? _existingDriverName,
+      // The name comes from the safari assignment; it can only be typed when
+      // no driver/guide is assigned.
+      initialName: assigned ?? _driverName ?? _existingDriverName,
+      nameReadOnly: assigned != null,
+      nameHelper: assigned != null ? 'From the safari assignment' : null,
     );
 
     if (result == null || !mounted) return false;
@@ -3706,7 +3744,11 @@ class _CreateChecklistFormState extends State<CreateChecklistForm> {
               fit: BoxFit.contain,
             )
           : null,
-      caption: _driverName ?? _existingDriverName,
+      caption:
+          _driverName ??
+          (_existingDriverName.isNotEmpty
+              ? _existingDriverName
+              : (_assignedDriverName() ?? '')),
       emptyText: 'The driver/guide signs with the pen when you save.',
       action: OutlinedButton.icon(
         onPressed: _submitting ? null : _captureDriverSignature,

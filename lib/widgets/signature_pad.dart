@@ -313,6 +313,8 @@ class SignatureCaptureScreen extends StatefulWidget {
     this.statement,
     this.nameLabel,
     this.initialName,
+    this.nameReadOnly = false,
+    this.nameHelper,
     this.confirmLabel = 'Confirm Signature',
   });
 
@@ -322,6 +324,10 @@ class SignatureCaptureScreen extends StatefulWidget {
   /// When set, a required name field with this label is shown above the pad.
   final String? nameLabel;
   final String? initialName;
+
+  /// Shows the name but does not let the signer change it.
+  final bool nameReadOnly;
+  final String? nameHelper;
   final String confirmLabel;
 
   /// Pushes the screen and returns the result, or null if cancelled.
@@ -331,6 +337,8 @@ class SignatureCaptureScreen extends StatefulWidget {
     String? statement,
     String? nameLabel,
     String? initialName,
+    bool nameReadOnly = false,
+    String? nameHelper,
     String confirmLabel = 'Confirm Signature',
   }) {
     return Navigator.of(context).push<SignatureCaptureResult>(
@@ -341,6 +349,8 @@ class SignatureCaptureScreen extends StatefulWidget {
           statement: statement,
           nameLabel: nameLabel,
           initialName: initialName,
+          nameReadOnly: nameReadOnly,
+          nameHelper: nameHelper,
           confirmLabel: confirmLabel,
         ),
       ),
@@ -436,9 +446,14 @@ class _SignatureCaptureScreenState extends State<SignatureCaptureScreen> {
               if (_needsName) ...[
                 TextField(
                   controller: _nameCtrl,
+                  readOnly: widget.nameReadOnly,
                   textCapitalization: TextCapitalization.words,
                   decoration: InputDecoration(
                     labelText: widget.nameLabel,
+                    helperText: widget.nameHelper,
+                    suffixIcon: widget.nameReadOnly
+                        ? const Icon(Icons.lock_outline, size: 18)
+                        : null,
                     prefixIcon: const Icon(Icons.badge_outlined),
                     filled: true,
                     fillColor: Colors.white,
