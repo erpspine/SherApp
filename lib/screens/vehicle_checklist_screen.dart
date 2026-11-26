@@ -132,20 +132,38 @@ bool _isSignatureKey(String key) {
 }
 
 /// Absolute URL of the stored driver signature, or null if not signed.
+///
+/// The relative storage path is preferred and resolved against
+/// [kBackendOrigin], like inspection photos. The server's absolute
+/// `driverSignatureUrl` is built from its APP_URL, which may be http:// or
+/// localhost and then cannot be loaded by the app.
 String? _driverSignatureUrl(Map<String, dynamic> source) {
-  for (final key in const [
-    'driverSignatureUrl',
-    'driver_signature_url',
-    'driverSignature',
-    'driver_signature_path',
-  ]) {
-    final raw = (source[key] ?? '').toString().trim().replaceAll('\\', '/');
-    if (raw.isEmpty) continue;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  String? fromPath(String raw) {
     if (raw.startsWith('/storage/')) return '$kBackendOrigin$raw';
     if (raw.startsWith('storage/')) return '$kBackendOrigin/$raw';
     final trimmed = raw.startsWith('/') ? raw.substring(1) : raw;
     return '$kBackendOrigin/storage/$trimmed';
+  }
+
+  String read(String key) =>
+      (source[key] ?? '').toString().trim().replaceAll('\\', '/');
+
+  for (final key in const ['driverSignature', 'driver_signature_path']) {
+    final raw = read(key);
+    if (raw.isEmpty) continue;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      final path = Uri.tryParse(raw)?.path ?? '';
+      return path.isEmpty ? raw : fromPath(path);
+    }
+    return fromPath(raw);
+  }
+
+  for (final key in const ['driverSignatureUrl', 'driver_signature_url']) {
+    final raw = read(key);
+    if (raw.isEmpty) continue;
+    // Keep only the path so the configured backend origin (https) is used.
+    final path = Uri.tryParse(raw)?.path ?? raw;
+    return fromPath(path.isEmpty ? raw : path);
   }
   return null;
 }
@@ -812,57 +830,6 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                               ),
                             ),
                           ],
-                          if (imageUrls.isNotEmpty) ...[
-                            const SizedBox(height: 16),
-                            Text(
-                              'Photos',
-                              style: TextStyle(
-                                color: theme.colorScheme.onSurface,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            GridView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 3,
-                                    crossAxisSpacing: 10,
-                                    mainAxisSpacing: 10,
-                                  ),
-                              itemCount: imageUrls.length,
-                              itemBuilder: (_, i) {
-                                return GestureDetector(
-                                  onTap: () => _showImagePreviewDialog(
-                                    sheetContext,
-                                    child: _InspectionImageTile(
-                                      url: imageUrls[i],
-                                      headers: imageHeaders,
-                                      fit: BoxFit.contain,
-                                    ),
-                                  ),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: theme.colorScheme.outline,
-                                        width: 0.8,
-                                      ),
-                                    ),
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(11),
-                                      child: _InspectionImageTile(
-                                        url: imageUrls[i],
-                                        headers: imageHeaders,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
                           const SizedBox(height: 16),
                           Text(
                             'Driver Signature',
@@ -922,6 +889,57 @@ class _VehicleChecklistScreenState extends State<VehicleChecklistScreen> {
                                     ],
                                   ),
                           ),
+                          if (imageUrls.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Text(
+                              'Photos',
+                              style: TextStyle(
+                                color: theme.colorScheme.onSurface,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 3,
+                                    crossAxisSpacing: 10,
+                                    mainAxisSpacing: 10,
+                                  ),
+                              itemCount: imageUrls.length,
+                              itemBuilder: (_, i) {
+                                return GestureDetector(
+                                  onTap: () => _showImagePreviewDialog(
+                                    sheetContext,
+                                    child: _InspectionImageTile(
+                                      url: imageUrls[i],
+                                      headers: imageHeaders,
+                                      fit: BoxFit.contain,
+                                    ),
+                                  ),
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: theme.colorScheme.outline,
+                                        width: 0.8,
+                                      ),
+                                    ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(11),
+                                      child: _InspectionImageTile(
+                                        url: imageUrls[i],
+                                        headers: imageHeaders,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
                         ],
                       ),
                     ),
